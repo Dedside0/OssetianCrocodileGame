@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel='icon' href='data:,'>
+  <title>Осетинский «Крокодил» · Проверка связи</title>
+  <style>
+    body { margin: 0; background: #edf5ef; color: #153f35; font: 1rem/1.55 system-ui, sans-serif; }
+    main { max-width: 30rem; margin: 10vh auto; padding: 2rem; }
+    h1 { margin: .4rem 0; font-size: 2rem; line-height: 1.2; }
+    button { padding: .85rem 1.2rem; border: 0; border-radius: .7rem; background: #16634a; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    output { display: block; padding: 1rem; border-radius: .7rem; background: white; font-family: monospace; overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main>
+    <strong>Осетинский «Крокодил»</strong>
+    <h1>Проверка связи</h1>
+    <p>Откройте эту страницу в двух окнах и нажмите кнопку в одном из них. В обоих окнах должен появиться одинаковый код.</p>
+    <p id="status" role="status">Подключение…</p>
+    <button disabled>Отправить сигнал</button>
+    <p>Последний сигнал</p>
+    <output>Сигналов пока нет</output>
+  </main>
+  <script src="{{ url_for('static', filename='vendor/socket.io.min.js') }}"></script>
+  <script>
+    const socket = io("/diagnostics");
+    const button = document.querySelector("button");
+    const statusLine = document.querySelector("#status");
+    const result = document.querySelector("output");
+
+    function showStatus(text) {
+      statusLine.textContent = text;
+      button.disabled = !socket.connected;
+    }
+
+    socket.on("connect", () => {
+      const engine = socket.io.engine;
+      showStatus("Подключено · " + engine.transport.name);
+      engine.once("upgrade", transport => showStatus("Подключено · " + transport.name));
+    });
+    socket.on("disconnect", () => showStatus("Связь прервана"));
+    socket.on("connect_error", () => showStatus("Ошибка подключения"));
+    button.onclick = () => socket.emit("probe");
+    socket.on("probe_result", data => { result.textContent = data.id; });
+  </script>
+</body>
+</html>
