@@ -1,18 +1,69 @@
-from flask import Flask, render_template
+import argparse
+import atexit
+import os
+from pathlib import Path
+
+from flask import Flask, jsonify, render_template
 from flask_socketio import SocketIO
 
+from missions import MissionStore
 from realtime import register_events
 
-app = Flask(__name__)
-socketio = SocketIO(app, async_mode="threading")
-register_events(socketio)
+
+def create_app(database_url=None):
+    app = Flask(__name__)
+    selected_url = database_url or os.environ.get("CROCODILE_DATABASE_URL")
+    if not selected_url:
+        instance = Path(app.instance_path)
+        instance.mkdir(parents=True, exist_ok=True)
+        database = instance / "crocodile.sqlite3"
+        selected_url = f"sqlite+pysqlite:///{database.as_posix()}"
+
+    missions = MissionStore(selected_url)
+    missions.initialize()
+    app.extensions["missions"] = missions
+
+    socketio = SocketIO(app, async_mode="threading")
+    app.extensions["rooms"] = register_events(
+        socketio,
+        topic_exists=lambda topic: missions.get_topic(topic) is not None,
+        on_empty=missions.release_room,
+    )
+
+    @app.get("/")
+    def index():
+        return render_template("game/index.html")
+
+    @app.get("/diagnostics")
+    def diagnostics():
+        return render_template("diagnostics.html")
+
+    @app.get("/api/topics")
+    def list_topics():
+        return jsonify(missions.list_topics())
+
+    return app
 
 
-@app.get("/")
-def index():
-    return render_template("diagnostics.html")
+app = create_app()
+socketio = app.extensions["socketio"]
+atexit.register(app.extensions["missions"].close)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Осетинский Крокодил")
+    parser.add_argument("--host", default="127.0.0.1", help="Адрес привязки")
+    parser.add_argument("--port", default=5000, type=int, help="HTTP-порт")
+    args = parser.parse_args()
+    socketio.run(
+        app,
+        host=args.host,
+        port=args.port,
+        debug=False,
+        use_reloader=False,
+        allow_unsafe_werkzeug=True,
+    )
 
 
 if __name__ == "__main__":
-    # Local development only. Keep the diagnostic server on loopback.
-    socketio.run(app, host="127.0.0.1", port=5000, allow_unsafe_werkzeug=True)
+    main()

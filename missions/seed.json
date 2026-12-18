@@ -1,0 +1,255 @@
+{
+  "categories": [
+    {
+      "id": "animals",
+      "name": "Животные"
+    },
+    {
+      "id": "objects",
+      "name": "Предметы"
+    }
+  ],
+  "missions": [
+    {
+      "seed_key": "animals/dog",
+      "title": "Животные № 1",
+      "teacher_description": "Силуэт собаки легко отличить по хвосту и лапам.",
+      "category_id": "animals",
+      "word": "куыдз",
+      "translation_ru": "собака",
+      "accepted_answers": [
+        "куыдз"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D1%81%D0%BE%D0%B1%D0%B0%D0%BA%D0%B0"
+    },
+    {
+      "seed_key": "animals/cat",
+      "title": "Животные № 2",
+      "teacher_description": "Подойдут усы, уши и длинный хвост.",
+      "category_id": "animals",
+      "word": "гӕды",
+      "translation_ru": "кошка",
+      "accepted_answers": [
+        "гӕды"
+      ],
+      "source_url": "https://ironau.ru/takazov/dictionary.htm#:~:text=%D0%B3%C3%A6%D0%B4%D1%8B"
+    },
+    {
+      "seed_key": "animals/horse",
+      "title": "Животные № 3",
+      "teacher_description": "Предложите подчеркнуть гриву и копыта.",
+      "category_id": "animals",
+      "word": "бӕх",
+      "translation_ru": "лошадь",
+      "accepted_answers": [
+        "бӕх"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BB%D0%BE%D1%88%D0%B0%D0%B4%D1%8C"
+    },
+    {
+      "seed_key": "animals/wolf",
+      "title": "Животные № 4",
+      "teacher_description": "Обратите внимание на вытянутую морду лесного зверя.",
+      "category_id": "animals",
+      "word": "бирӕгъ",
+      "translation_ru": "волк",
+      "accepted_answers": [
+        "бирӕгъ"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%B2%D0%BE%D0%BB%D0%BA"
+    },
+    {
+      "seed_key": "animals/hare",
+      "title": "Животные № 5",
+      "teacher_description": "Для рисунка подойдут длинные уши и задние лапы.",
+      "category_id": "animals",
+      "word": "тӕрхъус",
+      "translation_ru": "заяц",
+      "accepted_answers": [
+        "тӕрхъус"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%B7%D0%B0%D1%8F%D1%86"
+    },
+    {
+      "seed_key": "animals/crow",
+      "title": "Животные № 6",
+      "teacher_description": "На рисунке можно выделить чёрные крылья и клюв.",
+      "category_id": "animals",
+      "word": "халон",
+      "translation_ru": "ворона",
+      "accepted_answers": [
+        "халон"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%B2%D0%BE%D1%80%D0%BE%D0%BD%D0%B0"
+    },
+    {
+      "seed_key": "animals/hen",
+      "title": "Животные № 7",
+      "teacher_description": "Различить птицу помогут гребешок и короткие крылья.",
+      "category_id": "animals",
+      "word": "карк",
+      "translation_ru": "курица",
+      "accepted_answers": [
+        "карк"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BA%D1%83%D1%80%D0%B8%D1%86%D0%B0"
+    },
+    {
+      "seed_key": "animals/bear",
+      "title": "Животные № 8",
+      "teacher_description": "Изобразите крупного лесного зверя с округлыми ушами.",
+      "category_id": "animals",
+      "word": "арс",
+      "translation_ru": "медведь",
+      "accepted_answers": [
+        "арс"
+      ],
+      "source_url": "https://ironau.ru/takazov/lesson_21.htm#:~:text=%D0%BC%D0%B5%D0%B4%D0%B2%D0%B5%D0%B4%D1%8C"
+    },
+    {
+      "seed_key": "animals/deer",
+      "title": "Животные № 9",
+      "teacher_description": "Для узнавания можно использовать ветвистые рога.",
+      "category_id": "animals",
+      "word": "саг",
+      "translation_ru": "олень",
+      "accepted_answers": [
+        "саг"
+      ],
+      "source_url": "https://ironau.ru/takazov/lesson_21.htm#:~:text=%D0%BE%D0%BB%D0%B5%D0%BD%D1%8C"
+    },
+    {
+      "seed_key": "animals/fox",
+      "title": "Животные № 10",
+      "teacher_description": "Пушистый хвост поможет игрокам узнать зверя.",
+      "category_id": "animals",
+      "word": "рувас",
+      "translation_ru": "лиса",
+      "accepted_answers": [
+        "рувас"
+      ],
+      "source_url": "https://ironau.ru/takazov/lesson_21.htm#:~:text=%D0%BB%D0%B8%D1%81%D0%B0"
+    },
+    {
+      "seed_key": "objects/book",
+      "title": "Предметы № 1",
+      "teacher_description": "Можно показать обложку и раскрытые страницы.",
+      "category_id": "objects",
+      "word": "чиныг",
+      "translation_ru": "книга",
+      "accepted_answers": [
+        "чиныг"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BA%D0%BD%D0%B8%D0%B3%D0%B0"
+    },
+    {
+      "seed_key": "objects/pencil",
+      "title": "Предметы № 2",
+      "teacher_description": "Проверьте, понятны ли форма и заострённый кончик.",
+      "category_id": "objects",
+      "word": "кърандас",
+      "translation_ru": "карандаш",
+      "accepted_answers": [
+        "кърандас"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BA%D0%B0%D1%80%D0%B0%D0%BD%D0%B4%D0%B0%D1%88"
+    },
+    {
+      "seed_key": "objects/table",
+      "title": "Предметы № 3",
+      "teacher_description": "Предложите нарисовать столешницу и ножки.",
+      "category_id": "objects",
+      "word": "фынг",
+      "translation_ru": "стол",
+      "accepted_answers": [
+        "фынг",
+        "стъол"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D1%81%D1%82%D0%BE%D0%BB"
+    },
+    {
+      "seed_key": "objects/jug",
+      "title": "Предметы № 4",
+      "teacher_description": "На рисунке полезно показать горлышко и ручку.",
+      "category_id": "objects",
+      "word": "гогон",
+      "translation_ru": "кувшин",
+      "accepted_answers": [
+        "гогон"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BA%D1%83%D0%B2%D1%88%D0%B8%D0%BD"
+    },
+    {
+      "seed_key": "objects/cap",
+      "title": "Предметы № 5",
+      "teacher_description": "Предмет можно показать отдельно или на голове.",
+      "category_id": "objects",
+      "word": "худ",
+      "translation_ru": "шапка",
+      "accepted_answers": [
+        "худ"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D1%88%D0%B0%D0%BF%D0%BA%D0%B0"
+    },
+    {
+      "seed_key": "objects/rug",
+      "title": "Предметы № 6",
+      "teacher_description": "Узнать предмет помогут узор и бахрома.",
+      "category_id": "objects",
+      "word": "гауыз",
+      "translation_ru": "ковёр",
+      "accepted_answers": [
+        "гауыз"
+      ],
+      "source_url": "https://ironau.ru/takazov/dictionary.htm#:~:text=%D0%B3%D0%B0%D1%83%D1%8B%D0%B7"
+    },
+    {
+      "seed_key": "objects/jacket",
+      "title": "Предметы № 7",
+      "teacher_description": "Ориентиры для рисунка — рукава, воротник и застёжка.",
+      "category_id": "objects",
+      "word": "къурткӕ",
+      "translation_ru": "куртка",
+      "accepted_answers": [
+        "къурткӕ"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BA%D1%83%D1%80%D1%82%D0%BA%D0%B0"
+    },
+    {
+      "seed_key": "objects/ball-of-yarn",
+      "title": "Предметы № 8",
+      "teacher_description": "Для различения с мячом добавьте свободную нить.",
+      "category_id": "objects",
+      "word": "къуыбылой",
+      "translation_ru": "клубок",
+      "accepted_answers": [
+        "къуыбылой"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BA%D0%BB%D1%83%D0%B1%D0%BE%D0%BA"
+    },
+    {
+      "seed_key": "objects/briefcase",
+      "title": "Предметы № 9",
+      "teacher_description": "Покажите ручку и застёжку на клапане.",
+      "category_id": "objects",
+      "word": "пъартфел",
+      "translation_ru": "портфель",
+      "accepted_answers": [
+        "пъартфел"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BF%D0%BE%D1%80%D1%82%D1%84%D0%B5%D0%BB%D1%8C"
+    },
+    {
+      "seed_key": "objects/belt",
+      "title": "Предметы № 10",
+      "teacher_description": "Форму легко передать длинной полосой с пряжкой.",
+      "category_id": "objects",
+      "word": "рон",
+      "translation_ru": "пояс",
+      "accepted_answers": [
+        "рон"
+      ],
+      "source_url": "https://www.ironau.ru/takazov/rus-oset_dictionary.htm#:~:text=%D0%BF%D0%BE%D1%8F%D1%81"
+    }
+  ]
+}
