@@ -1,0 +1,105 @@
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true" focusable="false"><use href="{{ url_for('static', filename='game/icons.svg') }}#{{ name }}"></use></svg>
+{%- endmacro %}
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#184936">
+  <title>Осетинский Крокодил · Рудзынг</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='game/badge.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='game/game.css') }}">
+  <script defer src="{{ url_for('static', filename='vendor/socket.io.min.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='game/ru.js') }}"></script>
+  <script defer src="{{ url_for('static', filename='game/game.js') }}"></script>
+</head>
+<body data-icons="{{ url_for('static', filename='game/icons.svg') }}">
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="brand-tile">{{ icon('logo') }}</span><span>Рудзынг<small>ИГРОТЕКА</small></span></div>
+    <span class="connection" id="connection" role="status"><i></i><span>Подключение…</span></span>
+  </header>
+  <main id="table" class="table" data-view="home">
+    <section class="poster" aria-labelledby="poster-title">
+      <div class="poster-head"><span class="overline"><span class="lozenge"></span> Настольная онлайн-игра</span>
+        <h1 id="poster-title">Осетинский<br><em>Крокодил</em></h1>
+        <p>Рисуй, угадывай и запоминай слова<br class="wide"> на осетинском языке.</p>
+      </div>
+      <div class="poster-art"><img src="{{ url_for('static', filename='game/mascot.svg') }}" alt="Крокодил-художник с большим карандашом на фоне гор" width="430" height="335"></div>
+      <div class="poster-bottom"><span>{{ icon('people') }} 3–8 игроков</span><span>{{ icon('door') }} Лобби</span></div>
+    </section>
+    <div class="play-surface">
+      <div class="room-card">
+        <div class="ornament" aria-hidden="true"></div>
+        <div class="card-inner">
+          <div id="notice" class="notice" role="alert" hidden></div>
+          <p id="action-status" class="action-status" role="status" hidden></p><noscript><p>Для игры включите JavaScript в настройках браузера.</p></noscript>
+          <section id="screen-home" data-screen="home" aria-labelledby="home-title">
+            <p class="eyebrow"><span></span> Главное меню</p>
+            <h2 id="home-title" tabindex="-1">За игровой стол!</h2>
+            <p class="intro">Назовись, чтобы друзья узнали тебя в комнате.</p>
+            <form id="home-form" novalidate>
+              <label for="player-name">Имя игрока</label>
+              <div class="input-wrap">{{ icon('person') }}<input id="player-name" name="name" autocomplete="nickname" placeholder="Как тебя зовут?" required aria-describedby="name-hint"></div>
+              <small id="name-hint" class="field-hint">До 32 символов</small>
+              <button id="open-create" type="submit" class="btn primary">{{ icon('plus') }} Создать комнату {{ icon('arrow') }}</button>
+              <button id="open-join" type="button" class="btn secondary">{{ icon('door') }} Войти в комнату</button>
+            </form>
+            <div class="card-rule"></div>
+            <button id="open-rules" class="text-btn" type="button">{{ icon('book') }} Как играть</button>
+          </section>
+          <section id="screen-create" data-screen="create" aria-labelledby="create-title" hidden>
+            <button data-back class="back" type="button">{{ icon('back') }} В меню</button>
+            <p class="eyebrow"><span></span> Новая комната</p>
+            <h2 id="create-title" tabindex="-1">Выбери тему</h2>
+            <p class="intro">Из этой категории будут слова для твоей компании.</p>
+            <form id="create-form">
+              <fieldset id="topics"><legend class="sr-only">Категория слов</legend><div id="topic-cards"></div></fieldset>
+              <p id="topic-info" class="field-hint" role="status"></p>
+              <button type="button" class="text-btn" id="topic-retry" hidden>Загрузить темы ещё раз</button>
+              <button id="create-submit" type="submit" class="btn primary" disabled>{{ icon('plus') }} Создать комнату {{ icon('arrow') }}</button>
+            </form>
+          </section>
+          <section id="screen-join" data-screen="join" aria-labelledby="join-title" hidden>
+            <button data-back class="back" type="button">{{ icon('back') }} В меню</button>
+            <p class="eyebrow"><span></span> По приглашению</p>
+            <h2 id="join-title" tabindex="-1">Войти в комнату</h2>
+            <p class="intro">Узнай у хоста код и введи его здесь.</p>
+            <form id="join-form" novalidate>
+              <label for="room-code-input">Код комнаты</label>
+              <div class="input-wrap code-wrap">{{ icon('key') }}<input id="room-code-input" placeholder="ABCD" name="code" required autocapitalize="characters" autocomplete="off" spellcheck="false" aria-describedby="code-hint"></div>
+              <small id="code-hint" class="field-hint">Четыре латинские буквы</small>
+              <button class="btn primary" id="join-submit" type="submit">{{ icon('door') }} Войти {{ icon('arrow') }}</button>
+            </form>
+          </section>
+          <section id="screen-lobby" data-screen="lobby" aria-labelledby="lobby-title" hidden>
+            <p class="eyebrow"><span></span> Лобби</p>
+            <h2 id="lobby-title" tabindex="-1">За столом</h2>
+            <p class="intro" id="lobby-topic"></p>
+            <div class="invite"><div><small>КОД КОМНАТЫ</small><strong id="lobby-code"></strong></div>
+              <button id="copy-code" type="button" title="Скопировать код" aria-label="Скопировать код">{{ icon('copy') }}</button></div>
+            <p class="field-hint" id="copy-status" role="status"></p>
+            <div class="player-heading"><h3>Участники</h3><span id="player-count"></span></div>
+            <ul id="player-list" aria-label="Участники комнаты"></ul>
+            <div class="waiting" role="status"><i></i><span id="lobby-wait"></span></div>
+            <button id="start-game" type="button" class="btn primary" aria-describedby="lobby-wait" disabled hidden>{{ icon('play') }} Начать игру</button>
+            <button id="leave-room" type="button" class="text-btn leave">{{ icon('door') }} Выйти из комнаты</button>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer><span><b aria-hidden="true">✦</b> Игротека Рудзынга</span><span>Слова объединяют</span></footer>
+</div>
+<dialog id="rules" aria-labelledby="rules-title">
+  <div class="ornament" aria-hidden="true"></div><div class="dialog-body">
+    <button type="button" id="close-rules" aria-label="Закрыть правила">{{ icon('close') }}</button>
+    <p class="eyebrow"><span></span> Памятка игрока</p>
+    <h2 id="rules-title">Как играть</h2>
+    <ol class="rules-list"><li><strong>Собери компанию</strong><p>Создай комнату или введи код, которым поделились друзья.</p></li><li><strong>Показывай рисунком</strong><p>В матче художник будет изображать слово без букв и подсказок голосом.</p></li><li><strong>Угадай слово</strong><p>Остальные постараются назвать его по-осетински.</p></li></ol>
+    <p class="rules-note">Сейчас доступны комнаты и выбор темы. Рисование и раунды появятся позже.</p>
+  </div>
+</dialog>
+</body>
+</html>

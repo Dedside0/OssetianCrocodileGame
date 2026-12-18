@@ -4,3 +4,9 @@ __pycache__/
 .env
 .playwright-cli/
 output/playwright/
+instance/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
