@@ -71,6 +71,22 @@ def register_room_events(socketio, *, topic_exists, store=None, on_empty=None):
     def join_room(data=None, *extra):
         return change("join_room", None if extra else data)
 
+    @socketio.on("start_game", namespace=NAMESPACE)
+    def start_game(*_ignored):
+        sid = request.sid
+        with dispatch_lock:
+            if not socketio.server.manager.is_connected(sid, NAMESPACE):
+                # A queued event can run after its disconnect handler.
+                return {"ok": False}
+            try:
+                result = store.start(sid)
+            except RoomError as exc:
+                return reject(sid, exc)
+            channel = _channel(result.code)
+            emit("room_state", result.state, channel)
+            emit("round_started", result.round_started, channel)
+            return {"ok": True}
+
     def depart():
         sid = request.sid
         with dispatch_lock:
@@ -79,6 +95,13 @@ def register_room_events(socketio, *, topic_exists, store=None, on_empty=None):
                 channel = _channel(result.code)
                 socketio.server.leave_room(sid, channel, namespace=NAMESPACE)
                 if result.state is not None:
+                    # One departure produces at most one round transition.
+                    if result.round_ended is not None:
+                        emit("round_ended", result.round_ended, channel)
+                    if result.round_started is not None:
+                        emit("round_started", result.round_started, channel)
+                    if result.game_over is not None:
+                        emit("game_over", result.game_over, channel)
                     emit("room_state", result.state, channel)
                 elif on_empty:
                     on_empty(result.code)

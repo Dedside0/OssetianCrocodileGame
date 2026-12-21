@@ -52,6 +52,41 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(state["topic"], "animals")
         self.assertEqual(state["hostId"], created["playerId"])
 
+    def test_start_and_artist_host_departure_are_wired(self):
+        clients = [self.socketio.test_client(self.app) for _ in range(4)]
+        for client in clients:
+            self.addCleanup(client.disconnect)
+        created = clients[0].emit(
+            "create_room", {"name": "Host", "topic": "animals"}, callback=True
+        )
+        self.assertTrue(created["ok"])
+        state = next(
+            e["args"][0] for e in clients[0].get_received()
+            if e["name"] == "room_state"
+        )
+        guest_ids = []
+        for index, client in enumerate(clients[1:], 1):
+            ack = client.emit(
+                "join_room", {"name": f"Guest {index}", "code": state["code"]},
+                callback=True,
+            )
+            self.assertTrue(ack["ok"])
+            guest_ids.append(ack["playerId"])
+        for client in clients:
+            client.get_received()
+
+        self.assertTrue(clients[0].emit("start_game", callback=True)["ok"])
+        for client in clients:
+            client.get_received()
+        clients[0].emit("leave_room", callback=True)
+        events = clients[1].get_received()
+        names = [e["name"] for e in events]
+        self.assertEqual(names.count("round_ended"), 1)
+        self.assertEqual(names.count("round_started"), 1)
+        states = [e["args"][0] for e in events if e["name"] == "room_state"]
+        self.assertEqual(states[-1]["round"], 2)
+        self.assertEqual(states[-1]["hostId"], guest_ids[0])
+
     def test_signal_reaches_both_diagnostic_clients_only(self):
         namespace = "/diagnostics"
         first = self.socketio.test_client(self.app, namespace=namespace)
