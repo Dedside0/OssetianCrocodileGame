@@ -87,6 +87,49 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(states[-1]["round"], 2)
         self.assertEqual(states[-1]["hostId"], guest_ids[0])
 
+    def test_word_options_and_guess_are_wired_to_dictionary(self):
+        clients = [self.socketio.test_client(self.app) for _ in range(3)]
+        for client in clients:
+            self.addCleanup(client.disconnect)
+        created = clients[0].emit(
+            "create_room", {"name": "Host", "topic": "animals"}, callback=True
+        )
+        self.assertTrue(created["ok"])
+        state = next(
+            e["args"][0] for e in clients[0].get_received()
+            if e["name"] == "room_state"
+        )
+        for index, client in enumerate(clients[1:], 1):
+            ack = client.emit(
+                "join_room", {"name": f"Guest {index}", "code": state["code"]},
+                callback=True,
+            )
+            self.assertTrue(ack["ok"])
+        for client in clients:
+            client.get_received()
+
+        self.assertTrue(clients[0].emit("start_game", callback=True)["ok"])
+        options = next(
+            e["args"][0] for e in clients[0].get_received()
+            if e["name"] == "word_options"
+        )
+        self.assertEqual(len(options["options"]), 3)
+        word = options["options"][0]["word"]
+        for client in clients:
+            client.get_received()
+
+        ack = clients[1].emit(
+            "guess", {"answer": word.upper(), "roundId": options["roundId"]},
+            callback=True,
+        )
+        self.assertTrue(ack["ok"])
+        result = next(
+            e["args"][0] for e in clients[1].get_received()
+            if e["name"] == "guess_result"
+        )
+        self.assertTrue(result["correct"])
+        self.assertEqual(result["points"], 1)
+
     def test_signal_reaches_both_diagnostic_clients_only(self):
         namespace = "/diagnostics"
         first = self.socketio.test_client(self.app, namespace=namespace)

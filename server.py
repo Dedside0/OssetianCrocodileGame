@@ -8,6 +8,7 @@ from flask_socketio import SocketIO
 
 from missions import MissionStore
 from realtime import register_events
+from rooms import WordOption
 
 
 def create_app(database_url=None):
@@ -23,11 +24,18 @@ def create_app(database_url=None):
     missions.initialize()
     app.extensions["missions"] = missions
 
+    def draw_options(code, topic):
+        return [
+            WordOption(item.id, item.word, item.accepted_answers)
+            for item in missions.draw(code, topic)
+        ]
+
     socketio = SocketIO(app, async_mode="threading")
     app.extensions["rooms"] = register_events(
         socketio,
         topic_exists=lambda topic: missions.get_topic(topic) is not None,
         on_empty=missions.release_room,
+        draw_options=draw_options,
     )
 
     @app.get("/")

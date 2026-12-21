@@ -13,9 +13,13 @@ def _channel(code):
     return f"game-room:{code}"
 
 
-def register_room_events(socketio, *, topic_exists, store=None, on_empty=None):
+def register_room_events(
+    socketio, *, topic_exists, store=None, on_empty=None, draw_options=None
+):
     """Install room handlers linked to the server-side topic catalog."""
-    store = RoomStore() if store is None else store
+    store = (
+        RoomStore(draw_options=draw_options) if store is None else store
+    )
     # Keep enter/leave and the associated broadcast in snapshot order even
     # when requests from two players are handled on different threads.
     dispatch_lock = RLock()
@@ -27,6 +31,10 @@ def register_room_events(socketio, *, topic_exists, store=None, on_empty=None):
         payload = {"code": error.code, "message": str(error)}
         emit("room_error", payload, sid)
         return {"ok": False, **payload}
+
+    def send_options(options, artist_sid):
+        if options is not None and artist_sid is not None:
+            emit("word_options", options, artist_sid)
 
     def change(event, data):
         sid = request.sid
@@ -85,6 +93,31 @@ def register_room_events(socketio, *, topic_exists, store=None, on_empty=None):
             channel = _channel(result.code)
             emit("room_state", result.state, channel)
             emit("round_started", result.round_started, channel)
+            send_options(result.word_options, result.artist_sid)
+            return {"ok": True}
+
+    @socketio.on("guess", namespace=NAMESPACE)
+    def guess(data=None, *extra):
+        sid = request.sid
+        with dispatch_lock:
+            if not socketio.server.manager.is_connected(sid, NAMESPACE):
+                return {"ok": False}
+            try:
+                result = store.guess(sid, None if extra else data)
+            except RoomError as exc:
+                return reject(sid, exc)
+            channel = _channel(result.code)
+            # The answer and other players' guesses stay private.
+            emit("guess_result", result.result, sid)
+            if result.round_ended is not None:
+                emit("round_ended", result.round_ended, channel)
+            send_options(result.word_options, result.artist_sid)
+            if result.round_started is not None:
+                emit("round_started", result.round_started, channel)
+            if result.game_over is not None:
+                emit("game_over", result.game_over, channel)
+            if result.state is not None:
+                emit("room_state", result.state, channel)
             return {"ok": True}
 
     def depart():
@@ -100,6 +133,7 @@ def register_room_events(socketio, *, topic_exists, store=None, on_empty=None):
                         emit("round_ended", result.round_ended, channel)
                     if result.round_started is not None:
                         emit("round_started", result.round_started, channel)
+                    send_options(result.word_options, result.artist_sid)
                     if result.game_over is not None:
                         emit("game_over", result.game_over, channel)
                     emit("room_state", result.state, channel)
