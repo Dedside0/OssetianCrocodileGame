@@ -8,7 +8,30 @@ const PLAYWRIGHT = path.resolve(
 const { chromium } = require(PLAYWRIGHT);
 const base = process.argv[2] || "http://127.0.0.1:5000";
 const output = path.resolve(__dirname, "../output/playwright/screenshots");
-const sizes = [[375, 812], [768, 1024], [1440, 900], [1920, 1080]];
+const sizes = [[320, 568], [360, 640], [375, 812], [390, 844], [568, 320], [667, 375],
+  [844, 390], [768, 1024], [1280, 720], [1440, 900], [1920, 1080]];
+
+async function fits(page, view) {
+  const actions = {
+    home: ["#player-name", "#open-create", "#open-join", "#open-rules"],
+    create: ["#screen-create [data-back]", "#create-submit"],
+    join: ["#screen-join [data-back]", "#room-code-input", "#join-submit"],
+    lobby: ["#copy-code", "#start-game", "#leave-room"],
+  };
+  const actual = await page.evaluate(selectors => {
+    const root = document.documentElement;
+    const clipped = selectors.filter(s => {
+      const node = document.querySelector(s);
+      if (node.hidden) return false;
+      const box = node.getBoundingClientRect();
+      const atCenter = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return box.top < 0 || box.bottom > innerHeight + 1 || !node.contains(atCenter);
+    });
+    return {width:root.scrollWidth, height:root.scrollHeight, w:innerWidth, h:innerHeight, clipped};
+  }, actions[view]);
+  assert.ok(actual.width <= actual.w + 1 && actual.height <= actual.h + 1 && !actual.clipped.length,
+    view + " at " + JSON.stringify(actual));
+}
 
 async function screen(page, view, shot = null) {
   const section = page.locator("#screen-" + view);
@@ -17,6 +40,7 @@ async function screen(page, view, shot = null) {
     document.documentElement.scrollWidth <= document.documentElement.clientWidth
   ), "Horizontal overflow on " + view + " at " + page.viewportSize().width);
   if (shot) {
+    await fits(page, view);
     await page.screenshot({
       path: path.join(output, shot + "-" + view + ".png"),
       fullPage: true,
@@ -77,7 +101,9 @@ async function assertLobby(page, names) {
 async function main() {
   fs.mkdirSync(output, { recursive: true });
   const browser = await chromium.launch({
-    channel: process.env.CROCODILE_CHROMIUM_CHANNEL || "msedge",
+    ...(process.env.CROCODILE_CHROMIUM_EXECUTABLE
+      ? { executablePath: process.env.CROCODILE_CHROMIUM_EXECUTABLE }
+      : { channel: process.env.CROCODILE_CHROMIUM_CHANNEL || "msedge" }),
     headless: true,
   });
   const errors = [];
@@ -211,6 +237,44 @@ async function main() {
       await item.ctx.close();
       console.log("PASS 7 layouts, rules, back, persisted name at " + label);
     }
+
+    // A single-player screenshot cannot reveal the actions being pushed below the fold.
+    const fullHost = await context(360, 640, true);
+    const full = fullHost.page, fullCode = await create(full, "Алан");
+    const members = [];
+    for (const n of ["Давид", "Мадина", "Сослан", "Зарина", "А".repeat(32), "Аслан", "Диана"]) {
+      const member = await context(360, 640, true);
+      members.push(member);
+      await join(member.page, n, fullCode);
+    }
+    await count(full, 8);
+    for (const [w,h] of sizes) {
+      await full.setViewportSize({width:w,height:h});
+      await fits(full, "lobby");
+    }
+    await full.setViewportSize({width:360,height:640});
+    await full.locator("#copy-code").click();
+    await full.locator("#copy-status").getByText("Код скопирован.").waitFor();
+    await fits(full, "lobby");
+    const roster = full.locator("#player-list");
+    assert.ok(await roster.evaluate(n => n.scrollHeight > n.clientHeight));
+    await roster.focus();
+    await full.keyboard.press("End");
+    await full.waitForFunction(() => {
+      const list = document.querySelector("#player-list");
+      return list.lastElementChild.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1;
+    });
+    assert.equal(await full.evaluate(() => scrollY), 0);
+    await fits(members[0].page, "lobby"); // guest has no start button
+    // At extreme heights (software keyboard or zoom) flow must remain scrollable, not clipped.
+    await full.setViewportSize({width:320,height:280});
+    await full.locator("#leave-room").click();
+    await screen(full, "home");
+    await count(members[0].page, 7);
+    await members[0].page.locator("#start-game").waitFor({state:"visible"});
+    await fullHost.ctx.close();
+    for (const m of members) await m.ctx.close();
+    console.log("PASS full lobby on " + sizes.length + " viewports, keyboard roster, copy feedback and host hand-off");
 
     await a.goto(base + "/diagnostics");
     await d.goto(base + "/diagnostics");
