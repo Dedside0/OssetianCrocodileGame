@@ -7,6 +7,7 @@ from flask import Flask, jsonify, render_template
 from flask_socketio import SocketIO
 
 from missions import MissionStore
+from portal import install_portal
 from realtime import register_events
 
 
@@ -29,6 +30,8 @@ def create_app(database_url=None):
         topic_exists=lambda topic: missions.get_topic(topic) is not None,
         on_empty=missions.release_room,
     )
+
+    install_portal(app, socketio)
 
     @app.get("/")
     def index():

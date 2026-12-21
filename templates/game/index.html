@@ -14,7 +14,7 @@
   <script defer src="{{ url_for('static', filename='game/ru.js') }}"></script>
   <script defer src="{{ url_for('static', filename='game/game.js') }}"></script>
 </head>
-<body data-icons="{{ url_for('static', filename='game/icons.svg') }}">
+<body{% if portal_ticket %} data-portal-ticket="{{ portal_ticket }}" data-game-home="{{ url_for('index') }}"{% endif %} data-icons="{{ url_for('static', filename='game/icons.svg') }}">
 <div class="shell">
   <header class="topbar">
     <div class="brand"><span class="brand-tile">{{ icon('logo') }}</span><span>Рудзынг<small>ИГРОТЕКА</small></span></div>

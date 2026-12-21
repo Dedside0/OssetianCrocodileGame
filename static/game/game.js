@@ -55,7 +55,34 @@
     byId("connection").querySelector("span").textContent = label;
     syncButtons();
   }
+  const portalKey = "rudz.game.crocodile.portal.v1";
+  let portalTicket = document.body.dataset.portalTicket || "";
+  if (portalTicket) {
+    // Replace the portal query string, but retain the launch across a refresh of this tab.
+    try { sessionStorage.setItem(portalKey, portalTicket); } catch { /* still works until reload */ }
+    history.replaceState(null, "", document.body.dataset.gameHome);
+    delete document.body.dataset.portalTicket;
+  } else {
+    try { portalTicket = sessionStorage.getItem(portalKey) || ""; } catch { /* ordinary guest */ }
+  }
+  function showPortal(profile) {
+    const hint = byId("name-hint");
+    const wasPortalName = nameField.readOnly;
+    nameField.readOnly = profile.state === "player";
+    if (nameField.readOnly) {
+      nameField.value = [...profile.name].slice(0, 32).join("");
+      nameField.title = profile.name;
+      hint.textContent = "Баллы на Рудзынге: " + profile.points;
+    } else {
+      if (wasPortalName) nameField.value = "";
+      nameField.removeAttribute("title");
+      hint.textContent = profile.state === "guest" ? "Гость · без рейтинга"
+        : profile.state === "expired" ? "Сессия истекла. Для рейтинга войди через портал."
+        : "Портал недоступен. Можно играть без рейтинга.";
+    }
+  }
   function rememberName() {
+    if (nameField.readOnly) return;
     try { localStorage.setItem(tokenKey, nameField.value.trim()); } catch { /* Private browsing can disable storage. */ }
   }
   function validName() {
@@ -171,7 +198,8 @@
   }
   function attachSocket() {
     if (typeof window.io !== "function") { setConnection("offline", msg.offline); say(msg.noClient); return; }
-    socket = window.io("/");
+    socket = window.io("/", {auth: portalTicket ? {portalSession: portalTicket} : {}});
+    socket.on("portal_state", showPortal);
     socket.on("connect", () => { setConnection("online", msg.online); if (bannerKind === "network") say(); });
     socket.on("connect_error", () => { setConnection("offline", msg.connecting); if (!notice.textContent || bannerKind === "network") say(msg.connectionError, "network"); });
     socket.on("disconnect", () => {
