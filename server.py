@@ -26,7 +26,12 @@ def create_app(database_url=None):
 
     def draw_options(code, topic):
         return [
-            WordOption(item.id, item.word, item.accepted_answers)
+            WordOption(
+                item.id,
+                item.word,
+                item.accepted_answers,
+                item.translation_ru,
+            )
             for item in missions.draw(code, topic)
         ]
 

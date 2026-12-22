@@ -118,6 +118,14 @@ class ServerTests(unittest.TestCase):
         for client in clients:
             client.get_received()
 
+        choose_ack = clients[0].emit(
+            "choose_word",
+            {"roundId": options["roundId"], "optionId": options["options"][0]["id"]},
+            callback=True,
+        )
+        self.assertTrue(choose_ack["ok"])
+        for client in clients:
+            client.get_received()
         ack = clients[1].emit(
             "guess", {"answer": word.upper(), "roundId": options["roundId"]},
             callback=True,

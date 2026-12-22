@@ -42,7 +42,7 @@
 
 - [ ] [C1 · #11](https://github.com/PlievDavid/OssetianCrocodileGame/issues/11) Сделать экран создания и входа, лобби, выбор темы и кнопку запуска для хоста. Проверить верстку на телефоне и компьютере.
 - [ ] [C2 · #12](https://github.com/PlievDavid/OssetianCrocodileGame/issues/12) Реализовать Canvas для мыши и касаний, кисть, ластик и очистку. Передавать координаты в долях ширины и высоты при одинаковых пропорциях холста.
-- [ ] [C3 · #13](https://github.com/PlievDavid/OssetianCrocodileGame/issues/13) Сделать выбор слова, таймер, чат ответов, личные подсказки, таблицу очков и повторный матч. Проверить оба режима игрока.
+- [x] [C3 · #13](https://github.com/PlievDavid/OssetianCrocodileGame/issues/13) Сделать выбор слова, таймер, чат ответов, личные подсказки, таблицу очков и повторный матч. Проверить оба режима игрока.
 - [ ] [C4 · #14](https://github.com/PlievDavid/OssetianCrocodileGame/issues/14) По шаблону портала реализовать /start?sessionId=… и GET /api/sessions/{sessionId}. Хранить сессию отдельно для каждого игрока. Показывать имя и баллы, при пустом JSON пускать гостем. Ключ X-API-Key хранить вне Git и браузера.
 - [ ] [C5 · #15](https://github.com/PlievDavid/OssetianCrocodileGame/issues/15) После игры предложить гостю вход через POST /api/account/login или [регистрацию на портале](https://рудзынг.рф/Account/Register). После успешного входа сохранить результат. Для авторизованных отправлять POST /api/sessions/{sessionId}/points с missionId, points и deltaTime. Проверить раздельное начисление двум пользователям и защиту от повторной отправки при обновлении страницы.
 

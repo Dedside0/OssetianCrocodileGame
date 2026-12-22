@@ -49,6 +49,10 @@ class AnswerStoreTests(unittest.TestCase):
                 sid, f"Guest {index}", created.state["code"]
             ).player_id
         started = store.start("host")
+        store.choose_word("host", {
+            "roundId": started.round_started["roundId"],
+            "optionId": started.word_options["options"][0]["id"],
+        })
         return store, started, ids
 
     def scores(self, store):
@@ -136,12 +140,20 @@ class AnswerStoreTests(unittest.TestCase):
         self.assertIsNone(first.round_ended)
 
         # Round 2: Guest 0 draws.
+        store.choose_word("guest0", {
+            "roundId": last.round_started["roundId"],
+            "optionId": last.word_options["options"][0]["id"],
+        })
         store.guess("host", {"answer": "гӕды"})
         third = store.guess("guest1", {"answer": "гӕды"})
         self.assertEqual(third.round_started["round"], 3)
         self.assertEqual(third.round_started["artistId"], ids["guest1"])
 
         # Round 3: Guest 1 draws; the match ends in a draw.
+        store.choose_word("guest1", {
+            "roundId": third.round_started["roundId"],
+            "optionId": third.word_options["options"][0]["id"],
+        })
         store.guess("guest0", {"answer": "гӕды"})
         final = store.guess("host", {"answer": "гӕды"})
         self.assertIsNotNone(final.game_over)
@@ -203,9 +215,24 @@ class AnswerEventsTests(unittest.TestCase):
         (host, guest0, guest1), _, _ = self.setup_room()
         options = self.payloads(host, "word_options")
         self.assertEqual(len(options), 1)
-        self.assertEqual(options[0]["chosenId"], 1)
+        self.assertIsNone(options[0]["chosenId"])
         self.assertEqual(self.payloads(guest0, "word_options"), [])
         self.assertEqual(self.payloads(guest1, "word_options"), [])
+
+        self.assertTrue(host.emit("choose_word", {
+            "roundId": options[0]["roundId"], "optionId": 1,
+        }, callback=True)["ok"])
+        host_events = self.events(host)
+        chosen = [p for n, p in host_events if n == "chosen_word"]
+        self.assertEqual(chosen[0]["word"], "гӕды")
+        self.assertNotIn("auto", chosen[0])
+        for guest in (guest0, guest1):
+            guest_events = self.events(guest)
+            self.assertEqual(
+                [name for name, _ in guest_events].count("chosen_word"), 0
+            )
+            guest_states = [p for n, p in guest_events if n == "room_state"]
+            self.assertEqual(guest_states[-1]["phase"], "guessing")
 
         guest0.emit("guess", {"answer": "ГӔДЫ"}, callback=True)
         result = self.payloads(guest0, "guess_result")
@@ -272,9 +299,15 @@ class AnswerEventsTests(unittest.TestCase):
                     if client is host and name == "room_state":
                         state = payload
 
-        # Three rounds, each artist draws while the other two guess.
+        # Three rounds, each artist chooses and draws while the other two guess.
         for _ in range(3):
             artist_id = state["artistId"]
+            artist = next(client for client, pid in zip(clients, ids)
+                          if pid == artist_id)
+            artist.emit("choose_word", {
+                "roundId": state["roundId"], "optionId": 1,
+            }, callback=True)
+            drain()
             guessers = [client for client, pid in zip(clients, ids)
                         if pid != artist_id]
             for guesser in guessers:

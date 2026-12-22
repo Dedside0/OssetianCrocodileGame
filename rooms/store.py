@@ -1,16 +1,20 @@
-"""Thread-safe, process-local lobby membership; no network or database code."""
+"""Thread-safe, process-local lobby and match state; no network code."""
 
 from dataclasses import dataclass, field
 import re
 import secrets
 import string
 from threading import RLock
+import time
 import unicodedata
 from uuid import uuid4
 
 MAX_PLAYERS = 8
 MIN_PLAYERS = 3
 MAX_NAME_LENGTH = 32
+CHOICE_SECONDS = 15
+ROUND_SECONDS = 90
+HINT_LIMIT = 3
 
 MESSAGES = {
     "INVALID_NAME": (
@@ -28,6 +32,12 @@ MESSAGES = {
     "NO_ACTIVE_ROUND": "Сейчас нет активного раунда.",
     "NO_WORD": "Для раунда ещё не выбрано слово.",
     "STALE_ROUND": "Ответ относится к завершённому раунду.",
+    "NOT_ARTIST": "Выбрать слово может только художник.",
+    "INVALID_OPTION": "Такой вариант слова не предлагался.",
+    "WORD_ALREADY_CHOSEN": "Слово уже выбрано.",
+    "NOT_GUESSER": "Художник не может просить подсказку.",
+    "ALREADY_GUESSED": "Ты уже отгадал слово в этом раунде.",
+    "HINT_LIMIT": "Все три подсказки уже использованы.",
     "NO_ROOM_CODES": "Свободных кодов комнат не осталось. Попробуйте позднее.",
 }
 
@@ -73,9 +83,21 @@ class WordOption:
     id: int | str
     word: str
     accepted_answers: tuple[str, ...]
+    translation_ru: str = field(default="", repr=False)
 
     def public(self):
         return {"id": self.id, "word": self.word}
+
+
+def hint_text(option, index):
+    """One of three progressive hints; never expose teacher notes."""
+    if index == 0:
+        return f"Букв в слове: {len(option.word)}."
+    if index == 1:
+        return f"Первая буква: «{option.word[:1].upper()}»."
+    if option.translation_ru:
+        return f"Перевод: {option.translation_ru}."
+    return f"Последняя буква: «{option.word[-1:].upper()}»."
 
 
 @dataclass
@@ -104,6 +126,13 @@ class Room:
     options: list[WordOption] = field(default_factory=list)
     chosen: WordOption | None = None
     guessed: set[str] = field(default_factory=set)
+    phase: str | None = None
+    phase_deadline: float | None = None
+    guess_started_at: float | None = None
+    hints: dict[str, int] = field(default_factory=dict)
+    match_results: dict[str, list[dict]] = field(default_factory=dict)
+    match_id: str = field(default_factory=lambda: uuid4().hex)
+    finished: bool = False
 
     @property
     def host_id(self):
@@ -120,7 +149,14 @@ class Room:
         }
         if self.status == "playing":
             state["round"] = self.round
+            state["roundId"] = self.round_id
             state["artistId"] = self.artist_id
+            state["phase"] = self.phase
+            state["endsAt"] = (
+                int(self.phase_deadline * 1000)
+                if self.phase_deadline is not None
+                else None
+            )
         return state
 
 
@@ -138,6 +174,8 @@ class StartResult:
     round_started: dict
     word_options: dict | None = None
     artist_sid: str | None = None
+    chosen_word: dict | None = None
+    timer: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -152,6 +190,7 @@ class Departure:
     host_transferred: bool = False
     word_options: dict | None = None
     artist_sid: str | None = None
+    timer: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -164,18 +203,36 @@ class GuessResult:
     game_over: dict | None = None
     word_options: dict | None = None
     artist_sid: str | None = None
+    guess_made: dict | None = None
+    timer: dict | None = None
+
+
+@dataclass(frozen=True)
+class ChooseResult:
+    code: str
+    state: dict
+    chosen_word: dict
+    artist_sid: str
+    timer: dict | None = None
+
+
+@dataclass(frozen=True)
+class HintResult:
+    code: str
+    hint: dict
 
 
 class RoomStore:
     """Replaceable membership store. Results are detached public snapshots."""
 
-    def __init__(self, draw_options=None):
+    def __init__(self, draw_options=None, clock=None):
         self._lock = RLock()
         self._rooms: dict[str, Room] = {}
         self._by_sid: dict[str, str] = {}
         # Server callback returning missions for a room/topic. Optional so
         # membership tests can run without the vocabulary module.
         self._draw_options = draw_options
+        self._now = clock or time.time
 
     def _new_code(self):
         # Random starting point, then bounded probing even under collisions.
@@ -196,6 +253,7 @@ class RoomStore:
     def _add(self, room, sid, name):
         player = Player(name=name, sid=sid, is_host=not room.players)
         room.players[sid] = player
+        room.match_results.setdefault(player.id, [])
         self._by_sid[sid] = room.code
         return Membership(player.id, room.public())
 
@@ -241,19 +299,52 @@ class RoomStore:
                 raise RoomError("NOT_HOST")
             if len(room.players) < MIN_PLAYERS:
                 raise RoomError("TOO_FEW_PLAYERS")
-            room.status = "playing"
-            room.round = 0
-            # The queue holds public player IDs, never connection SIDs.
-            room.artist_queue = [p.id for p in room.players.values()]
-            started = self._begin_round(room)
-            options, artist_sid = self._options(room)
-            return StartResult(
-                room.code, room.public(), started, options, artist_sid
-            )
+            return self._start_match(room)
+
+    def rematch(self, sid):
+        """Start a fresh match from the results/lobby and zero every score."""
+        return self.start(sid)
+
+    def _start_match(self, room):
+        for player in room.players.values():
+            player.score = 0
+        room.match_results.clear()
+        for player in room.players.values():
+            room.match_results[player.id] = []
+        room.match_id = uuid4().hex
+        room.finished = False
+        room.status = "playing"
+        room.round = 0
+        # The queue holds public player IDs, never connection SIDs.
+        room.artist_queue = [p.id for p in room.players.values()]
+        started = self._begin_round(room)
+        options, artist_sid = self._options(room)
+        return StartResult(
+            room.code,
+            room.public(),
+            started,
+            options,
+            artist_sid,
+            timer=self._timer(room),
+        )
 
     @staticmethod
     def _artist(room):
         return next(p for p in room.players.values() if p.id == room.artist_id)
+
+    def _timer(self, room):
+        if (
+            room.status != "playing"
+            or room.round_id is None
+            or room.phase not in ("choosing", "guessing")
+            or room.phase_deadline is None
+        ):
+            return None
+        return {
+            "kind": "choice" if room.phase == "choosing" else "round",
+            "roundId": room.round_id,
+            "delay": max(0.0, room.phase_deadline - self._now()),
+        }
 
     def _options(self, room):
         """Artist-only options; never put them in a room-wide snapshot."""
@@ -271,29 +362,162 @@ class RoomStore:
         }
         return payload, artist.sid
 
+    def _chosen_payload(self, room, auto=False):
+        payload = {
+            "code": room.code,
+            "round": room.round,
+            "roundId": room.round_id,
+            "optionId": room.chosen.id,
+            "word": room.chosen.word,
+        }
+        if auto:
+            payload["auto"] = True
+        return payload
+
+    def _set_chosen(self, room, option):
+        room.chosen = option
+        room.phase = "guessing"
+        room.guess_started_at = self._now()
+        room.phase_deadline = room.guess_started_at + ROUND_SECONDS
+
     def _begin_round(self, room):
         room.round += 1
         room.round_id = uuid4().hex
         room.artist_id = room.artist_queue.pop(0)
         room.guessed.clear()
+        room.hints.clear()
         room.options = []
         room.chosen = None
+        room.guess_started_at = None
+        # No vocabulary callback is used by membership-only tests.
+        room.phase = "guessing"
+        room.phase_deadline = self._now() + ROUND_SECONDS
         if self._draw_options is not None:
             try:
                 offered = list(self._draw_options(room.code, room.topic))
             except (KeyError, ValueError):
                 offered = []
             room.options = [
-                WordOption(item.id, item.word, tuple(item.accepted_answers))
+                WordOption(
+                    item.id,
+                    item.word,
+                    tuple(item.accepted_answers),
+                    getattr(item, "translation_ru", ""),
+                )
                 for item in offered
             ]
-            room.chosen = room.options[0] if room.options else None
+            if room.options:
+                room.phase = "choosing"
+                room.phase_deadline = self._now() + CHOICE_SECONDS
         return {
             "code": room.code,
             "round": room.round,
             "roundId": room.round_id,
             "artistId": room.artist_id,
+            "phase": room.phase,
+            "endsAt": int(room.phase_deadline * 1000),
         }
+
+    def choose_word(self, sid, data):
+        data = data if isinstance(data, dict) else {}
+        with self._lock:
+            code = self._by_sid.get(sid)
+            if code is None:
+                raise RoomError("NOT_IN_ROOM")
+            room = self._rooms[code]
+            if room.status != "playing":
+                raise RoomError("NO_ACTIVE_ROUND")
+            provided = data.get("roundId")
+            if provided is not None and provided != room.round_id:
+                raise RoomError("STALE_ROUND")
+            if room.players[sid].id != room.artist_id:
+                raise RoomError("NOT_ARTIST")
+            if room.phase != "choosing" or room.chosen is not None:
+                raise RoomError("WORD_ALREADY_CHOSEN")
+            option_id = data.get("optionId", data.get("option"))
+            option = next(
+                (
+                    item
+                    for item in room.options
+                    if item.id == option_id or str(item.id) == str(option_id)
+                ),
+                None,
+            )
+            if option is None:
+                raise RoomError("INVALID_OPTION")
+            self._set_chosen(room, option)
+            artist = self._artist(room)
+            return ChooseResult(
+                room.code,
+                room.public(),
+                self._chosen_payload(room),
+                artist.sid,
+                self._timer(room),
+            )
+
+    def expire_choice(self, code, round_id):
+        """Pick the first option when the artist's 15 seconds run out."""
+        with self._lock:
+            room = self._rooms.get(code)
+            if (
+                room is None
+                or room.status != "playing"
+                or room.round_id != round_id
+                or room.phase != "choosing"
+            ):
+                return None
+            option = room.chosen or (room.options[0] if room.options else None)
+            if option is None:
+                return None
+            self._set_chosen(room, option)
+            artist = self._artist(room)
+            return ChooseResult(
+                room.code,
+                room.public(),
+                self._chosen_payload(room, auto=True),
+                artist.sid,
+                self._timer(room),
+            )
+
+    def expire_round(self, code, round_id):
+        """End the guessing phase after 90 seconds and advance once."""
+        with self._lock:
+            room = self._rooms.get(code)
+            if (
+                room is None
+                or room.status != "playing"
+                or room.round_id != round_id
+                or room.phase != "guessing"
+            ):
+                return None
+            ended, started, over = self._advance_after_round(room, "timeout")
+            options = artist_sid = None
+            if started is not None:
+                options, artist_sid = self._options(room)
+            return Departure(
+                room.code,
+                room.public(),
+                round_ended=ended,
+                round_started=started,
+                game_over=over,
+                word_options=options,
+                artist_sid=artist_sid,
+                timer=self._timer(room),
+            )
+
+    def _where(self, sid, data):
+        """Resolve membership, active round and optional roundId."""
+        data = data if isinstance(data, dict) else {}
+        code = self._by_sid.get(sid)
+        if code is None:
+            raise RoomError("NOT_IN_ROOM")
+        room = self._rooms[code]
+        if room.status != "playing":
+            raise RoomError("NO_ACTIVE_ROUND")
+        provided = data.get("roundId")
+        if provided is not None and provided != room.round_id:
+            raise RoomError("STALE_ROUND")
+        return room, room.players[sid], data
 
     def _finish_round(self, room, reason):
         answers = ()
@@ -311,34 +535,40 @@ class RoomStore:
             "word": room.chosen.word if room.chosen else None,
             "answers": list(answers),
         }
+        self._clear_round(room)
+        return ended
+
+    def _clear_round(self, room):
         room.artist_id = None
         room.round_id = None
+        room.phase = None
+        room.phase_deadline = None
+        room.guess_started_at = None
         room.chosen = None
         room.options = []
         room.guessed.clear()
-        return ended
+        room.hints.clear()
 
     def _finish_match(self, room):
         players = [p.public() for p in room.players.values()]
         best = max((p.score for p in room.players.values()), default=0)
         over = {
             "code": room.code,
+            "matchId": room.match_id,
             "players": players,
             # Equal top scores mean several winners (a draw).
             "winners": [p for p in players if p["score"] == best],
         }
         self._reset_to_lobby(room)
+        room.finished = True
         return over
 
     def _reset_to_lobby(self, room):
         room.status = "lobby"
         room.round = 0
-        room.artist_id = None
-        room.round_id = None
+        room.finished = False
         room.artist_queue.clear()
-        room.options = []
-        room.chosen = None
-        room.guessed.clear()
+        self._clear_round(room)
 
     def _advance_after_round(self, room, reason):
         """Settle a finished round once and decide what comes next."""
@@ -349,6 +579,14 @@ class RoomStore:
         if room.artist_queue:
             return ended, self._begin_round(room), None
         return ended, None, self._finish_match(room)
+
+    @staticmethod
+    def _all_guessed(room):
+        return all(
+            p.id in room.guessed
+            for p in room.players.values()
+            if p.id != room.artist_id
+        )
 
     def leave(self, sid):
         """Remove a member and settle host/round/match state in one snapshot.
@@ -382,6 +620,10 @@ class RoomStore:
                     ended, started, over = self._advance_after_round(
                         room, "not_enough_players"
                     )
+                elif room.phase == "guessing" and self._all_guessed(room):
+                    ended, started, over = self._advance_after_round(
+                        room, "all_guessed"
+                    )
                 elif departed.id in room.artist_queue:
                     # A future artist must not leave an empty drawing slot.
                     room.artist_queue.remove(departed.id)
@@ -397,61 +639,85 @@ class RoomStore:
                 host_transferred=host_transferred,
                 word_options=options,
                 artist_sid=artist_sid,
+                timer=self._timer(room),
             )
 
     def guess(self, sid, data):
         """Validate one answer and award at most one point to guesser+artist."""
-        data = data if isinstance(data, dict) else {}
         with self._lock:
-            code = self._by_sid.get(sid)
-            if code is None:
-                raise RoomError("NOT_IN_ROOM")
-            room = self._rooms[code]
-            if room.status != "playing":
-                raise RoomError("NO_ACTIVE_ROUND")
-            if room.chosen is None:
+            room, player, data = self._where(sid, data)
+            if room.phase != "guessing" or room.chosen is None:
                 raise RoomError("NO_WORD")
-            provided_round = data.get("roundId")
-            if provided_round is not None and provided_round != room.round_id:
-                raise RoomError("STALE_ROUND")
 
             result = {"ok": True, "correct": False, "points": 0}
-            player = room.players[sid]
             if player.id == room.artist_id:
                 result["reason"] = "artist"
-                return GuessResult(code, result)
+                return GuessResult(room.code, result)
             if player.id in room.guessed:
                 result["reason"] = "already_guessed"
-                return GuessResult(code, result)
+                return GuessResult(room.code, result)
 
             expected = {
                 normalize_answer(value)
                 for value in (room.chosen.word, *room.chosen.accepted_answers)
             }
-            given = normalize_answer(data.get("answer", data.get("text")))
+            raw_answer = data.get("answer", data.get("text"))
+            given = normalize_answer(raw_answer)
             if not given or given not in expected:
                 result["reason"] = "wrong"
-                return GuessResult(code, result)
+                text = raw_answer.strip() if isinstance(raw_answer, str) else ""
+                guess_made = {
+                    "code": room.code,
+                    "roundId": room.round_id,
+                    "playerId": player.id,
+                    "name": player.name,
+                    "correct": False,
+                    "text": text[:80],
+                }
+                return GuessResult(
+                    room.code, result, guess_made=guess_made
+                )
 
             player.score += 1
             self._artist(room).score += 1
             room.guessed.add(player.id)
             result.update({"correct": True, "points": 1})
 
+            hints_used = room.hints.get(player.id, 0)
+            portal_points = 3 if hints_used == 0 else (1 if hints_used >= 3 else 2)
+            started_at = room.guess_started_at
+            elapsed = (
+                max(0, int(self._now() - started_at))
+                if started_at is not None
+                else 0
+            )
+            room.match_results.setdefault(player.id, []).append({
+                "round": room.round,
+                "roundId": room.round_id,
+                "missionId": room.chosen.id,
+                "points": portal_points,
+                "deltaTime": elapsed,
+                "hintsUsed": hints_used,
+            })
+            guess_made = {
+                "code": room.code,
+                "roundId": room.round_id,
+                "playerId": player.id,
+                "name": player.name,
+                "correct": True,
+                "text": None,
+            }
+
             ended = started = over = None
             options = artist_sid = None
-            if all(
-                p.id in room.guessed
-                for p in room.players.values()
-                if p.id != room.artist_id
-            ):
+            if self._all_guessed(room):
                 ended, started, over = self._advance_after_round(
                     room, "all_guessed"
                 )
                 if started is not None:
                     options, artist_sid = self._options(room)
             return GuessResult(
-                code,
+                room.code,
                 result,
                 room.public(),
                 round_ended=ended,
@@ -459,4 +725,55 @@ class RoomStore:
                 game_over=over,
                 word_options=options,
                 artist_sid=artist_sid,
+                guess_made=guess_made,
+                timer=self._timer(room),
             )
+
+    def request_hint(self, sid, data):
+        with self._lock:
+            room, player, data = self._where(sid, data)
+            if room.phase != "guessing" or room.chosen is None:
+                raise RoomError("NO_WORD")
+            if player.id == room.artist_id:
+                raise RoomError("NOT_GUESSER")
+            if player.id in room.guessed:
+                raise RoomError("ALREADY_GUESSED")
+            used = room.hints.get(player.id, 0)
+            if used >= HINT_LIMIT:
+                raise RoomError("HINT_LIMIT")
+            text = hint_text(room.chosen, used)
+            used += 1
+            room.hints[player.id] = used
+            return HintResult(room.code, {
+                "code": room.code,
+                "round": room.round,
+                "roundId": room.round_id,
+                "index": used,
+                "text": text,
+                "remaining": HINT_LIMIT - used,
+            })
+
+    def match_records(self, code):
+        """Private match results for C5; includes connection SIDs for routing."""
+        code = clean_code(code)
+        with self._lock:
+            room = self._rooms.get(code)
+            if room is None:
+                return None
+            return {
+                "code": room.code,
+                "matchId": room.match_id,
+                "finished": room.finished,
+                "players": [
+                    {
+                        "id": player.id,
+                        "sid": player.sid,
+                        "name": player.name,
+                        "results": [
+                            dict(item)
+                            for item in room.match_results.get(player.id, [])
+                        ],
+                    }
+                    for player in room.players.values()
+                ],
+            }

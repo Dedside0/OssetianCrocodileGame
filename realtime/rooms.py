@@ -1,6 +1,7 @@
-"""Socket.IO adapter for the public lobby contract in the default namespace."""
+"""Socket.IO adapter for the lobby and match events in the default namespace."""
 
-from threading import RLock
+from itertools import count
+from threading import RLock, Timer
 
 from flask import request
 
@@ -13,16 +14,33 @@ def _channel(code):
     return f"game-room:{code}"
 
 
+def _default_timer(delay, callback):
+    timer = Timer(max(0.0, delay), callback)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def register_room_events(
-    socketio, *, topic_exists, store=None, on_empty=None, draw_options=None
+    socketio,
+    *,
+    topic_exists,
+    store=None,
+    on_empty=None,
+    draw_options=None,
+    timer_factory=None,
 ):
     """Install room handlers linked to the server-side topic catalog."""
     store = (
         RoomStore(draw_options=draw_options) if store is None else store
     )
+    timer_factory = timer_factory or _default_timer
     # Keep enter/leave and the associated broadcast in snapshot order even
     # when requests from two players are handled on different threads.
     dispatch_lock = RLock()
+    timers = {}
+    timer_versions = {}
+    versions = count(1)
 
     def emit(event, payload, target):
         socketio.emit(event, payload, to=target, namespace=NAMESPACE)
@@ -35,6 +53,77 @@ def register_room_events(
     def send_options(options, artist_sid):
         if options is not None and artist_sid is not None:
             emit("word_options", options, artist_sid)
+
+    def cancel_timer(code):
+        timer_versions[code] = next(versions)
+        handle = timers.pop(code, None)
+        if handle is not None:
+            handle.cancel()
+
+    def arm_timer(code, timer):
+        cancel_timer(code)
+        if timer is None:
+            return
+        version = timer_versions[code]
+        round_id = timer["roundId"]
+        kind = timer["kind"]
+
+        def fire():
+            if timer_versions.get(code) != version:
+                return
+            with dispatch_lock:
+                if timer_versions.get(code) != version:
+                    return
+                if kind == "choice":
+                    result = store.expire_choice(code, round_id)
+                    if result is None:
+                        return
+                    emit("chosen_word", result.chosen_word, result.artist_sid)
+                    emit("room_state", result.state, _channel(code))
+                    arm_timer(code, result.timer)
+                else:
+                    result = store.expire_round(code, round_id)
+                    if result is None:
+                        return
+                    emit_round_change(result)
+                    arm_timer(code, result.timer)
+
+        handle = timer_factory(timer["delay"], fire)
+        if timer_versions.get(code) == version:
+            timers[code] = handle
+        else:
+            handle.cancel()
+
+    def emit_round_change(result):
+        channel = _channel(result.code)
+        if result.round_ended is not None:
+            emit("round_ended", result.round_ended, channel)
+        if result.round_started is not None:
+            emit("round_started", result.round_started, channel)
+        send_options(result.word_options, result.artist_sid)
+        if result.game_over is not None:
+            emit("game_over", result.game_over, channel)
+        if result.state is not None:
+            emit("room_state", result.state, channel)
+
+    def start_handler(event):
+        sid = request.sid
+        with dispatch_lock:
+            if not socketio.server.manager.is_connected(sid, NAMESPACE):
+                return {"ok": False}
+            try:
+                if event == "rematch":
+                    result = store.rematch(sid)
+                else:
+                    result = store.start(sid)
+            except RoomError as exc:
+                return reject(sid, exc)
+            channel = _channel(result.code)
+            emit("room_state", result.state, channel)
+            emit("round_started", result.round_started, channel)
+            send_options(result.word_options, result.artist_sid)
+            arm_timer(result.code, result.timer)
+            return {"ok": True}
 
     def change(event, data):
         sid = request.sid
@@ -81,20 +170,40 @@ def register_room_events(
 
     @socketio.on("start_game", namespace=NAMESPACE)
     def start_game(*_ignored):
+        return start_handler("start_game")
+
+    @socketio.on("rematch", namespace=NAMESPACE)
+    def rematch(*_ignored):
+        return start_handler("rematch")
+
+    @socketio.on("choose_word", namespace=NAMESPACE)
+    def choose_word(data=None, *extra):
         sid = request.sid
         with dispatch_lock:
             if not socketio.server.manager.is_connected(sid, NAMESPACE):
-                # A queued event can run after its disconnect handler.
                 return {"ok": False}
             try:
-                result = store.start(sid)
+                result = store.choose_word(sid, None if extra else data)
             except RoomError as exc:
                 return reject(sid, exc)
             channel = _channel(result.code)
+            emit("chosen_word", result.chosen_word, result.artist_sid)
             emit("room_state", result.state, channel)
-            emit("round_started", result.round_started, channel)
-            send_options(result.word_options, result.artist_sid)
+            arm_timer(result.code, result.timer)
             return {"ok": True}
+
+    @socketio.on("request_hint", namespace=NAMESPACE)
+    def request_hint(data=None, *extra):
+        sid = request.sid
+        with dispatch_lock:
+            if not socketio.server.manager.is_connected(sid, NAMESPACE):
+                return {"ok": False}
+            try:
+                result = store.request_hint(sid, None if extra else data)
+            except RoomError as exc:
+                return reject(sid, exc)
+            emit("hint", result.hint, sid)
+            return {"ok": True, "remaining": result.hint["remaining"]}
 
     @socketio.on("guess", namespace=NAMESPACE)
     def guess(data=None, *extra):
@@ -109,15 +218,11 @@ def register_room_events(
             channel = _channel(result.code)
             # The answer and other players' guesses stay private.
             emit("guess_result", result.result, sid)
-            if result.round_ended is not None:
-                emit("round_ended", result.round_ended, channel)
-            send_options(result.word_options, result.artist_sid)
-            if result.round_started is not None:
-                emit("round_started", result.round_started, channel)
-            if result.game_over is not None:
-                emit("game_over", result.game_over, channel)
+            if result.guess_made is not None:
+                emit("guess_made", result.guess_made, channel)
             if result.state is not None:
-                emit("room_state", result.state, channel)
+                emit_round_change(result)
+                arm_timer(result.code, result.timer)
             return {"ok": True}
 
     def depart():
@@ -137,8 +242,11 @@ def register_room_events(
                     if result.game_over is not None:
                         emit("game_over", result.game_over, channel)
                     emit("room_state", result.state, channel)
-                elif on_empty:
-                    on_empty(result.code)
+                    arm_timer(result.code, result.timer)
+                else:
+                    cancel_timer(result.code)
+                    if on_empty:
+                        on_empty(result.code)
             return {"ok": True}
 
     @socketio.on("leave_room", namespace=NAMESPACE)

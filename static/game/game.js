@@ -11,6 +11,9 @@
   let screen = "home", socket = null, online = false;
   let playerId = null, room = null, pending = null;
   let topics = null, fetching = null, selectedTopic = null, bannerKind = "";
+  let round = null, wordOptions = null, chosenWord = null, selfGuessedRound = null;
+  let hintsLeft = 3, hints = [], guessFeedback = "";
+  let chatMessages = [], gameOver = null;
 
   function icon(name) {
     const ns = "http://www.w3.org/2000/svg";
@@ -34,12 +37,16 @@
       }
     }
     syncButtons();
+    updateTimer();
   }
+  function currentRoundId() { return round?.roundId || room?.roundId || null; }
+  function currentPhase() { return room?.status === "playing" ? (room.phase || round?.phase || null) : null; }
+  function isArtist() { return Boolean(room && playerId && room.artistId === playerId); }
   function syncButtons() {
     const locked = Boolean(pending);
     byId("create-submit").disabled = !online || locked || !selectedTopic || screen !== "create";
     byId("join-submit").disabled = !online || locked;
-    byId("leave-room").disabled = !online || locked;
+    document.querySelectorAll("[data-leave]").forEach((b) => { b.disabled = !online || locked; });
     document.querySelectorAll("[data-back]").forEach((b) => { b.disabled = locked; });
     byId("topics").disabled = locked;
     const status = byId("action-status");
@@ -48,6 +55,28 @@
       status.textContent = msg.busy?.[pending?.event] || "";
     }
     document.querySelector(".room-card").setAttribute("aria-busy", String(locked));
+
+    const start = byId("start-game");
+    start.hidden = !room || room.hostId !== playerId || screen !== "lobby";
+    start.disabled = !online || locked || !room || room.players.length < 3
+      || room.status !== "lobby" || screen !== "lobby";
+
+    const rematch = byId("rematch");
+    if (rematch) {
+      rematch.hidden = !room || room.hostId !== playerId;
+      rematch.disabled = !online || locked || !room || room.players.length < 3;
+    }
+
+    const phase = currentPhase();
+    const canGuess = Boolean(online && !locked && room?.status === "playing"
+      && phase === "guessing" && !isArtist() && selfGuessedRound !== currentRoundId());
+    const guessInput = byId("guess-input");
+    if (guessInput) guessInput.disabled = !canGuess;
+    byId("guess-submit").disabled = !canGuess || !guessInput?.value.trim();
+    byId("request-hint").disabled = !canGuess || hintsLeft <= 0;
+    document.querySelectorAll("#word-options button").forEach((b) => {
+      b.disabled = !online || locked || phase !== "choosing";
+    });
   }
   function setConnection(status, label) {
     online = status === "online";
@@ -109,6 +138,12 @@
     for (const c of key) h = (h * 31 + c.codePointAt(0)) >>> 0;
     return colors[h % colors.length];
   }
+  function playerAvatar(person) {
+    const avatar = document.createElement("span"); avatar.className = "avatar"; avatar.setAttribute("aria-hidden","true");
+    avatar.style.setProperty("--avatar", avatarColor(person.id));
+    avatar.textContent = [...person.name.trim()][0]?.toLocaleUpperCase() || "•";
+    return avatar;
+  }
   function renderRoom() {
     if (!room || !playerId) return;
     const players = room.players;
@@ -118,11 +153,8 @@
     const list = byId("player-list"); list.replaceChildren();
     for (const person of players) {
       const row = document.createElement("li"); row.className = "player-row";
-      const avatar = document.createElement("span"); avatar.className = "avatar"; avatar.setAttribute("aria-hidden","true");
-      avatar.style.setProperty("--avatar", avatarColor(person.id));
-      avatar.textContent = [...person.name.trim()][0]?.toLocaleUpperCase() || "•";
       const name = document.createElement("span"); name.className = "player-name"; name.textContent = person.name;
-      row.append(avatar, name);
+      row.append(playerAvatar(person), name);
       if (person.id === playerId) { const you = document.createElement("small"); you.className = "self-mark"; you.textContent = msg.you; row.append(you); }
       if (person.id === room.hostId) {
         const crown = document.createElement("span"); crown.className = "host-mark";
@@ -130,18 +162,159 @@
       }
       list.append(row);
     }
-    byId("start-game").hidden = room.hostId !== playerId;
-    byId("start-game").disabled = true; // A3 isn't implemented; never send start_game.
-    byId("lobby-wait").textContent = players.length < 3 ? msg.fewer + " " + msg.notReady : msg.ready;
+    byId("lobby-wait").textContent = players.length < 3
+      ? msg.fewer + " " + msg.notReady
+      : (room.hostId === playerId ? msg.ready : msg.waitHost);
+    syncButtons();
+  }
+  function sortedPlayers(players = room?.players || []) {
+    return [...players].map((p, index) => ({p, index}))
+      .sort((a, b) => b.p.score - a.p.score || a.index - b.index).map((x) => x.p);
+  }
+  function renderScoreList(element, winnerIds = null) {
+    element.replaceChildren();
+    for (const person of sortedPlayers(gameOver?.players && element.id === "results-list" ? gameOver.players : undefined)) {
+      const row = document.createElement("li"); row.className = "score-row";
+      if (winnerIds?.has(person.id)) row.classList.add("winner");
+      const name = document.createElement("span"); name.className = "player-name"; name.textContent = person.name;
+      const score = document.createElement("strong"); score.className = "score-value"; score.textContent = String(person.score);
+      row.append(playerAvatar(person), name);
+      if (person.id === playerId) { const you = document.createElement("small"); you.className = "self-mark"; you.textContent = msg.you; row.append(you); }
+      if (person.id === room?.artistId && element.id === "score-list") { const mark = document.createElement("small"); mark.className = "artist-mark"; mark.textContent = "рисует"; row.append(mark); }
+      if (winnerIds?.has(person.id)) { const mark = document.createElement("small"); mark.className = "winner-mark"; mark.textContent = "победитель"; row.append(mark); }
+      row.append(score); element.append(row);
+    }
+  }
+  function addChat(entry) {
+    chatMessages.push(entry);
+    if (chatMessages.length > 100) chatMessages.shift();
+    renderChat();
+  }
+  function renderChat() {
+    const log = byId("chat-log"); if (!log) return;
+    log.replaceChildren();
+    for (const entry of chatMessages) {
+      const row = document.createElement("li");
+      row.className = "chat-line " + (entry.kind || "system");
+      if (entry.kind === "guess") {
+        const who = document.createElement("strong"); who.textContent = entry.name + ": ";
+        row.append(who, document.createTextNode(entry.text));
+      } else {
+        row.textContent = entry.text;
+      }
+      log.append(row);
+    }
+    log.scrollTop = log.scrollHeight;
+  }
+  function updateGuessFeedback(text) {
+    guessFeedback = text || "";
+    const el = byId("guess-feedback"); if (el) el.textContent = guessFeedback;
+  }
+  function renderHints() {
+    byId("hints-left").textContent = String(hintsLeft);
+    const list = byId("hint-list"); list.replaceChildren();
+    for (const hint of hints) {
+      const row = document.createElement("li"); row.className = "hint-item";
+      const mark = document.createElement("b"); mark.textContent = hint.index + ".";
+      row.append(mark, document.createTextNode(hint.text)); list.append(row);
+    }
+  }
+  function renderWordOptions() {
+    const box = byId("word-options"); box.replaceChildren();
+    if (!wordOptions) return;
+    for (const option of wordOptions.options) {
+      const button = document.createElement("button"); button.type = "button"; button.className = "word-option";
+      button.textContent = option.word;
+      if (wordOptions.chosenId != null && String(wordOptions.chosenId) === String(option.id)) button.classList.add("chosen");
+      button.addEventListener("click", () => chooseWord(option.id));
+      box.append(button);
+    }
+  }
+  function renderGame() {
+    if (!room || !playerId || room.status !== "playing") return;
+    const rid = room.roundId || round?.roundId;
+    if (!round || (rid && round.roundId !== rid)) {
+      round = {round: room.round, roundId: rid, artistId: room.artistId, phase: room.phase, endsAt: room.endsAt};
+    } else {
+      round = {...round, round: room.round, artistId: room.artistId, phase: room.phase, endsAt: room.endsAt};
+    }
+    const artist = room.players.find((p) => p.id === room.artistId);
+    const artistIsMe = isArtist();
+    const phase = room.phase || round.phase;
+    const choosing = phase === "choosing";
+    const hasOptions = Boolean(wordOptions && wordOptions.roundId === rid);
+    const activeWord = chosenWord || (hasOptions && wordOptions.chosenId != null
+      ? wordOptions.options.find((o) => String(o.id) === String(wordOptions.chosenId))?.word : null);
+    byId("round-number").textContent = String(room.round);
+    byId("artist-name").textContent = artist ? (artistIsMe ? "ты" : artist.name) : "…";
+    byId("game-round-info").textContent = "Раунд " + room.round + " из " + room.players.length;
+    byId("role-hint").textContent = choosing
+      ? (artistIsMe ? "Выбери одно из трёх слов — остальные его не видят." : "Художник выбирает слово. Приготовься угадывать.")
+      : (artistIsMe ? "Твоё слово ниже. Игроки пишут ответы в чате." : "Введи слово по-осетински. Можно взять до трёх подсказок.");
+
+    const choicePanel = byId("choice-panel");
+    choicePanel.hidden = !(artistIsMe && choosing && hasOptions && !chosenWord);
+    if (!choicePanel.hidden) renderWordOptions();
+    else byId("word-options").replaceChildren();
+    const current = byId("word-current");
+    current.hidden = !(artistIsMe && (phase === "guessing" || activeWord));
+    if (!current.hidden) byId("artist-word").textContent = activeWord || "…";
+    byId("choosing-wait").hidden = !(!artistIsMe && choosing);
+    byId("guess-panel").hidden = artistIsMe;
+
+    updateGuessFeedback(guessFeedback);
+    renderHints();
+    renderScoreList(byId("score-list"));
+    renderChat();
+    updateTimer();
+    syncButtons();
+  }
+  function renderResults() {
+    if (!gameOver) return;
+    const winners = gameOver.winners || [];
+    const winnerIds = new Set(winners.map((p) => p.id));
+    const top = sortedPlayers(gameOver.players);
+    byId("results-summary").textContent = winners.length > 1
+      ? "Ничья: " + winners.map((p) => p.name).join(", ") + " — по " + (winners[0]?.score ?? 0) + " очк."
+      : winners.length === 1
+        ? "Победитель: " + winners[0].name + " — " + winners[0].score + " очк."
+        : "Матч завершён.";
+    renderScoreList(byId("results-list"), winnerIds);
+    const host = room?.hostId === playerId;
+    byId("rematch-hint").textContent = (room?.players.length || top.length) < 3
+      ? "Для повторного матча нужно хотя бы трое игроков."
+      : host ? "Новый матч начнётся с нулевого счёта." : "Повторный матч запускает хост.";
+    syncButtons();
+  }
+  function updateTimer() {
+    const phase = currentPhase();
+    const endsAt = Number(room?.endsAt ?? round?.endsAt);
+    const active = screen === "game" && room?.status === "playing" && Number.isFinite(endsAt) && endsAt > 0 && phase;
+    const seconds = active ? Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)) : 0;
+    byId("timer-value").textContent = active ? String(seconds) : "--";
+    byId("timer-label").textContent = phase === "choosing" ? "выбор слова" : phase === "guessing" ? "на ответ" : "секунд";
+    byId("timer").classList.toggle("urgent", Boolean(active && seconds <= 10));
+  }
+  function resetGameState() {
+    round = null; wordOptions = null; chosenWord = null; selfGuessedRound = null;
+    hintsLeft = 3; hints = []; guessFeedback = ""; chatMessages = []; gameOver = null;
+    const input = byId("guess-input"); if (input) input.value = "";
+    renderHints(); renderChat(); updateGuessFeedback("");
   }
   function clearPending() {
     if (pending) clearTimeout(pending.timer);
     pending = null; syncButtons();
   }
-  function resetRoom() { clearPending(); playerId = null; room = null; byId("copy-status").textContent = ""; }
+  function resetRoom() {
+    clearPending(); playerId = null; room = null; byId("copy-status").textContent = "";
+    resetGameState();
+  }
   function enterIfReady() {
     if (!room || !playerId || !room.players.some((p) => p.id === playerId)) return;
-    clearPending(); say(); if (screen !== "lobby") show("lobby"); renderRoom();
+    clearPending(); say();
+    if (room.status === "playing") { show("game"); renderGame(); }
+    else if (gameOver) { show("results"); renderResults(); }
+    else { if (screen !== "lobby") show("lobby"); renderRoom(); }
   }
   function recoverTimeout(req) {
     if (pending !== req) return;
@@ -169,13 +342,40 @@
     if (data === undefined) socket.emit(event, done);
     else socket.emit(event, data, done);
   }
+  function command(event, data, done) {
+    if (pending) return;
+    if (!online || !socket?.connected) { say(msg.offlineAction); return; }
+    say();
+    const req = {event}; pending = req; syncButtons();
+    req.timer = setTimeout(() => {
+      if (pending !== req) return;
+      clearPending(); say(msg.timeout);
+    }, 10000);
+    const finish = (ack) => {
+      if (pending !== req) return;
+      clearPending();
+      if (!ack?.ok) {
+        say(ack?.message || msg.errors?.[ack?.code] || msg.failure);
+        if (typeof done === "function") done(ack);
+        return;
+      }
+      say();
+      if (typeof done === "function") done(ack);
+    };
+    if (data === undefined) socket.emit(event, finish);
+    else socket.emit(event, data, finish);
+  }
+  function chooseWord(optionId) {
+    if (!currentRoundId() || currentPhase() !== "choosing") return;
+    command("choose_word", {roundId: currentRoundId(), optionId});
+  }
   function attachSocket() {
     if (typeof window.io !== "function") { setConnection("offline", msg.offline); say(msg.noClient); return; }
     socket = window.io("/");
     socket.on("connect", () => { setConnection("online", msg.online); if (bannerKind === "network") say(); });
     socket.on("connect_error", () => { setConnection("offline", msg.connecting); if (!notice.textContent || bannerKind === "network") say(msg.connectionError, "network"); });
     socket.on("disconnect", () => {
-      const interrupted = Boolean(room || playerId || pending || screen === "lobby");
+      const interrupted = Boolean(room || playerId || pending || screen === "lobby" || screen === "game" || screen === "results");
       setConnection("offline", msg.connecting); resetRoom();
       if (interrupted) { show("home"); say(msg.disconnected); }
     });
@@ -186,7 +386,79 @@
       if (!pending && !playerId) return;
       if (pending?.event === "leave_room") return;
       room = s;
-      if (screen === "lobby") renderRoom(); else enterIfReady();
+      if (s.status === "playing") {
+        round = {...(round || {}), round: s.round, roundId: s.roundId, artistId: s.artistId, phase: s.phase, endsAt: s.endsAt};
+        if (screen !== "game") show("game");
+        renderGame();
+      } else if (screen === "game" || screen === "results") {
+        if (gameOver) { show("results"); renderResults(); }
+        else { show("lobby"); renderRoom(); }
+      } else if (screen === "lobby") {
+        renderRoom();
+      }
+    });
+    socket.on("round_started", (payload) => {
+      if (!payload || typeof payload.roundId !== "string") return;
+      round = {round: payload.round, roundId: payload.roundId, artistId: payload.artistId, phase: payload.phase || "choosing", endsAt: payload.endsAt};
+      wordOptions = null; chosenWord = null; selfGuessedRound = null;
+      hintsLeft = 3; hints = []; guessFeedback = ""; updateGuessFeedback("");
+      if (payload.round === 1) { chatMessages = []; gameOver = null; }
+      if (room) {
+        room = {...room, status: "playing", round: payload.round, roundId: payload.roundId, artistId: payload.artistId, phase: round.phase, endsAt: payload.endsAt};
+      }
+      const artist = room?.players.find((p) => p.id === payload.artistId);
+      addChat({kind: "system", text: "Раунд " + payload.round + ". Рисует " + (artist?.name || "…") + "."});
+      renderHints();
+      show("game"); renderGame();
+    });
+    socket.on("word_options", (payload) => {
+      if (!payload || !Array.isArray(payload.options)) return;
+      wordOptions = payload; renderGame();
+    });
+    socket.on("chosen_word", (payload) => {
+      if (!payload || typeof payload.word !== "string") return;
+      chosenWord = payload.word;
+      if (wordOptions && wordOptions.roundId === payload.roundId) wordOptions = {...wordOptions, chosenId: payload.optionId};
+      if (round && round.roundId === payload.roundId) round = {...round, phase: "guessing", endsAt: room?.endsAt ?? round.endsAt};
+      if (payload.auto) addChat({kind: "system", text: "Время на выбор вышло — слово выбрал сервер."});
+      renderGame();
+    });
+    socket.on("round_ended", (payload) => {
+      if (!payload) return;
+      if (payload.word) addChat({kind: "system", text: "Раунд " + payload.round + " завершён. Слово: " + payload.word + "."});
+      if (payload.reason === "timeout") addChat({kind: "system", text: "Время вышло."});
+    });
+    socket.on("hint", (payload) => {
+      if (!payload) return;
+      hintsLeft = typeof payload.remaining === "number" ? payload.remaining : hintsLeft;
+      hints = [...hints, payload];
+      renderHints(); renderGame();
+    });
+    socket.on("guess_result", (payload) => {
+      if (!payload) return;
+      if (payload.correct) {
+        selfGuessedRound = currentRoundId();
+        updateGuessFeedback("Верно! +1 очко.");
+      } else if (payload.reason === "wrong") {
+        updateGuessFeedback("Неверно. Попробуй ещё.");
+      } else if (payload.reason === "already_guessed") {
+        selfGuessedRound = currentRoundId();
+        updateGuessFeedback("Ты уже отгадал слово в этом раунде.");
+      } else if (payload.reason === "artist") {
+        updateGuessFeedback("Художник не отвечает на слово.");
+      }
+      syncButtons();
+    });
+    socket.on("guess_made", (payload) => {
+      if (!payload) return;
+      if (payload.correct) addChat({kind: "correct", text: payload.name + " угадал(а) слово!"});
+      else addChat({kind: "guess", name: payload.name, text: payload.text || "…"});
+    });
+    socket.on("game_over", (payload) => {
+      if (!payload || !Array.isArray(payload.players)) return;
+      gameOver = payload; round = null;
+      if (room) room = {...room, status: "lobby"};
+      show("results"); renderResults();
     });
     if (socket.connected) setConnection("online", msg.online);
   }
@@ -213,7 +485,25 @@
     if (!/^[A-Z]{4}$/.test(code)) { say(msg.invalidCode); codeField.setAttribute("aria-invalid","true"); codeField.focus(); return; }
     request("join_room",{name:nameField.value.trim(), code});
   });
-  byId("leave-room").addEventListener("click", () => request("leave_room"));
+  byId("start-game").addEventListener("click", () => command("start_game"));
+  byId("rematch").addEventListener("click", () => command("rematch"));
+  byId("guess-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = byId("guess-input"), answer = input.value.trim();
+    if (!answer || currentPhase() !== "guessing" || isArtist() || pending) return;
+    input.value = ""; updateGuessFeedback(""); syncButtons();
+    command("guess", {answer, roundId: currentRoundId()});
+  });
+  byId("guess-input").addEventListener("input", () => syncButtons());
+  byId("request-hint").addEventListener("click", () => {
+    if (!currentRoundId() || currentPhase() !== "guessing" || isArtist() || pending) return;
+    command("request_hint", {roundId: currentRoundId()}, (ack) => {
+      if (ack.ok && typeof ack.remaining === "number") {
+        hintsLeft = ack.remaining; renderHints(); renderGame();
+      }
+    });
+  });
+  document.querySelectorAll("[data-leave]").forEach((b) => b.addEventListener("click", () => request("leave_room")));
   byId("copy-code").addEventListener("click", async () => {
     const code = room?.code; if (!code) return; let ok = false;
     try { await navigator.clipboard.writeText(code); ok = true; } catch {
@@ -227,5 +517,6 @@
   byId("open-rules").addEventListener("click", () => rules.showModal());
   byId("close-rules").addEventListener("click", () => rules.close());
   rules.addEventListener("click", (e) => { if (e.target === rules) rules.close(); });
+  setInterval(updateTimer, 250);
   syncButtons(); attachSocket();
 })();
