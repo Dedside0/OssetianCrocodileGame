@@ -85,6 +85,8 @@ class GamePageTests(unittest.TestCase):
             "choice-panel", "word-options", "artist-word", "timer",
             "guess-form", "guess-input", "request-hint", "hint-list",
             "score-list", "chat-log", "results-list", "rematch",
+            "portal-result", "portal-login-form", "portal-login",
+            "portal-password", "portal-result-status", "retry-result",
         ):
             with self.subTest(element_id=element_id):
                 self.assertIn(element_id, ids)

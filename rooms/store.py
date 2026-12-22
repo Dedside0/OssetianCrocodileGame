@@ -777,3 +777,17 @@ class RoomStore:
                     for player in room.players.values()
                 ],
             }
+
+    def player_location(self, sid):
+        """Resolve the current room/player for a Socket.IO connection."""
+        with self._lock:
+            code = self._by_sid.get(sid)
+            if code is None:
+                return None
+            room = self._rooms.get(code)
+            if room is None:
+                return None
+            player = room.players.get(sid)
+            if player is None:
+                return None
+            return {"code": room.code, "id": player.id, "name": player.name}

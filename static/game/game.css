@@ -183,3 +183,15 @@ dialog::backdrop { background:#142f26a6 }
   .canvas-placeholder { min-height:150px; aspect-ratio:auto }
   .chat-log { max-height:150px }
 }
+
+/* C5: portal result and guest login after the match */
+.portal-result { margin:0 0 12px; padding:12px 14px; border:1.5px solid #c0cbb2; border-radius:14px; background:#f8f7e9 }
+.portal-result h3 { margin-bottom:5px }
+.portal-result p { font-size:.86rem }
+.portal-result form { margin-top:10px }
+.portal-result label { display:block; margin-top:9px }
+.portal-result .input-wrap { margin-top:4px }
+.portal-result .notice { margin:10px 0 0 }
+.portal-result a { color:#285f49; font-weight:750 }
+.portal-result .btn { margin-top:11px }
+.portal-result .field-hint { margin:4px 0 2px }

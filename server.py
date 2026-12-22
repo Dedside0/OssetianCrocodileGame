@@ -7,7 +7,8 @@ from flask import Flask, jsonify, render_template
 from flask_socketio import SocketIO
 
 from missions import MissionStore
-from portal import install_portal
+from portal import current_launch, install_portal
+from portal.results import PortalResults
 from realtime import register_events
 from rooms import WordOption
 
@@ -37,14 +38,16 @@ def create_app(database_url=None):
         ]
 
     socketio = SocketIO(app, async_mode="threading")
+    install_portal(app, socketio)
+    app.extensions["portal_results"] = PortalResults(app.config)
     app.extensions["rooms"] = register_events(
         socketio,
         topic_exists=lambda topic: missions.get_topic(topic) is not None,
         on_empty=missions.release_room,
         draw_options=draw_options,
+        resolve_launch=current_launch,
+        portal_results=app.extensions["portal_results"],
     )
-
-    install_portal(app, socketio)
 
     @app.get("/")
     def index():

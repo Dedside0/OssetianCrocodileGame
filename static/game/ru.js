@@ -44,6 +44,9 @@ window.CROC_MESSAGES = Object.freeze({
     WORD_ALREADY_CHOSEN: "Слово уже выбрано.",
     NOT_GUESSER: "Художник не может просить подсказку.",
     ALREADY_GUESSED: "Ты уже отгадал слово в этом раунде.",
-    HINT_LIMIT: "Все три подсказки уже использованы."
+    HINT_LIMIT: "Все три подсказки уже использованы.",
+    PORTAL_LOGIN_FAILED: "Неверный логин или пароль.",
+    PORTAL_UNAVAILABLE: "Портал недоступен. Попробуй позже.",
+    PORTAL_SESSION_MISSING: "Вход в рейтинг доступен только при запуске игры из портала."
   }
 });

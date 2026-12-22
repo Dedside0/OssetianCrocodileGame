@@ -14,6 +14,7 @@
   let round = null, wordOptions = null, chosenWord = null, selfGuessedRound = null;
   let hintsLeft = 3, hints = [], guessFeedback = "";
   let chatMessages = [], gameOver = null;
+  let portalProfile = null, portalResultState = null, portalLoginError = "";
 
   function icon(name) {
     const ns = "http://www.w3.org/2000/svg";
@@ -77,6 +78,8 @@
     document.querySelectorAll("#word-options button").forEach((b) => {
       b.disabled = !online || locked || phase !== "choosing";
     });
+    byId("portal-login-submit").disabled = !online || locked;
+    byId("retry-result").disabled = !online || locked;
   }
   function setConnection(status, label) {
     online = status === "online";
@@ -95,6 +98,7 @@
     try { portalTicket = sessionStorage.getItem(portalKey) || ""; } catch { /* ordinary guest */ }
   }
   function showPortal(profile) {
+    portalProfile = profile;
     const hint = byId("name-hint");
     const wasPortalName = nameField.readOnly;
     nameField.readOnly = profile.state === "player";
@@ -109,6 +113,50 @@
         : profile.state === "expired" ? "Сессия истекла. Для рейтинга войди через портал."
         : "Портал недоступен. Можно играть без рейтинга.";
     }
+    renderPortalResult();
+  }
+  function setPortalLoginError(text = "") {
+    portalLoginError = text || "";
+    const el = byId("portal-login-error");
+    if (el) { el.textContent = portalLoginError; el.hidden = !portalLoginError; }
+  }
+  function renderPortalResult() {
+    const box = byId("portal-result"); if (!box) return;
+    const show = screen === "results" && Boolean(gameOver);
+    box.hidden = !show;
+    if (!show) return;
+    const status = byId("portal-result-status");
+    const form = byId("portal-login-form");
+    const retry = byId("retry-result");
+    status.textContent = ""; form.hidden = true; retry.hidden = true;
+    const result = portalResultState;
+    if (!result) {
+      if (portalProfile?.state === "player") status.textContent = "Сохраняем результат на портале…";
+      else if (portalProfile?.state === "guest") {
+        status.textContent = "Войди в аккаунт Рудзынга, чтобы сохранить результат.";
+        form.hidden = false;
+      } else if (portalProfile?.state === "expired") status.textContent = "Сессия портала истекла. Результат не отправлен.";
+      else if (portalProfile?.state === "error") status.textContent = "Портал был недоступен при запуске игры. Результат не отправлен.";
+      else status.textContent = "Игра запущена вне портала — вход в рейтинг доступен только при запуске из Рудзынга.";
+      return;
+    }
+    const total = result.totalPoints ?? 0;
+    if (result.state === "saved") {
+      status.textContent = total > 0
+        ? "Результат сохранён на портале: " + total + " балл(ов) за " + (result.resultsCount || 0) + " раунд(ов)."
+        : "Матч завершён. Начисленных баллов нет.";
+    } else if (result.state === "login_required") {
+      if (result.canLogin) {
+        status.textContent = "Войди в аккаунт Рудзынга, чтобы сохранить " + total + " балл(ов) за матч.";
+        form.hidden = false;
+      } else {
+        status.textContent = "Игра запущена вне портала — вход в рейтинг доступен только при запуске из Рудзынга.";
+      }
+    } else if (result.state === "error") {
+      status.textContent = result.message || "Не удалось сохранить результат на портале.";
+      retry.hidden = false;
+    }
+    if (!form.hidden) setPortalLoginError(portalLoginError);
   }
   function rememberName() {
     if (nameField.readOnly) return;
@@ -311,6 +359,7 @@
     byId("rematch-hint").textContent = (room?.players.length || top.length) < 3
       ? "Для повторного матча нужно хотя бы трое игроков."
       : host ? "Новый матч начнётся с нулевого счёта." : "Повторный матч запускает хост.";
+    renderPortalResult();
     syncButtons();
   }
   function updateTimer() {
@@ -325,7 +374,9 @@
   function resetGameState() {
     round = null; wordOptions = null; chosenWord = null; selfGuessedRound = null;
     hintsLeft = 3; hints = []; guessFeedback = ""; chatMessages = []; gameOver = null;
+    portalResultState = null; setPortalLoginError("");
     const input = byId("guess-input"); if (input) input.value = "";
+    const password = byId("portal-password"); if (password) password.value = "";
     renderHints(); renderChat(); updateGuessFeedback("");
   }
   function clearPending() {
@@ -430,7 +481,10 @@
       round = {round: payload.round, roundId: payload.roundId, artistId: payload.artistId, phase: payload.phase || "choosing", endsAt: payload.endsAt};
       wordOptions = null; chosenWord = null; selfGuessedRound = null;
       hintsLeft = 3; hints = []; guessFeedback = ""; updateGuessFeedback("");
-      if (payload.round === 1) { chatMessages = []; gameOver = null; }
+      if (payload.round === 1) {
+        chatMessages = []; gameOver = null;
+        portalResultState = null; setPortalLoginError("");
+      }
       if (room) {
         room = {...room, status: "playing", round: payload.round, roundId: payload.roundId, artistId: payload.artistId, phase: round.phase, endsAt: payload.endsAt};
       }
@@ -482,9 +536,15 @@
       if (payload.correct) addChat({kind: "correct", text: payload.name + " угадал(а) слово!"});
       else addChat({kind: "guess", name: payload.name, text: payload.text || "…"});
     });
+    socket.on("portal_result", (payload) => {
+      if (!payload) return;
+      portalResultState = payload;
+      renderPortalResult();
+    });
     socket.on("game_over", (payload) => {
       if (!payload || !Array.isArray(payload.players)) return;
       gameOver = payload; round = null;
+      portalResultState = null; setPortalLoginError("");
       if (room) room = {...room, status: "lobby"};
       show("results"); renderResults();
     });
@@ -529,6 +589,25 @@
       if (ack.ok && typeof ack.remaining === "number") {
         hintsLeft = ack.remaining; renderHints(); renderGame();
       }
+    });
+  });
+  byId("portal-login-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (pending) return;
+    const login = byId("portal-login").value.trim();
+    const password = byId("portal-password").value;
+    if (!login || !password) { setPortalLoginError("Введи логин и пароль."); return; }
+    setPortalLoginError("");
+    command("portal_login", {login, password}, (ack) => {
+      if (!ack.ok) { setPortalLoginError(ack.message || "Не удалось войти."); syncButtons(); return; }
+      byId("portal-password").value = "";
+    });
+  });
+  byId("portal-login").addEventListener("input", () => setPortalLoginError(""));
+  byId("portal-password").addEventListener("input", () => setPortalLoginError(""));
+  byId("retry-result").addEventListener("click", () => {
+    command("retry_result", undefined, (ack) => {
+      if (!ack.ok) { setPortalLoginError(ack.message || "Не удалось сохранить результат."); }
     });
   });
   document.querySelectorAll("[data-leave]").forEach((b) => b.addEventListener("click", () => request("leave_room")));

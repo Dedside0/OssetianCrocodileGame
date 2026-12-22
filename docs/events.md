@@ -92,6 +92,21 @@ socket.emit("probe");
 
 Когда отгадали все обычные игроки, раунд завершается с `reason: "all_guessed"` и сразу начинается следующий; после последнего художника рассылается `game_over`. Если истекло время, раунд завершается с `reason: "timeout"`. В `winners` перечислены все игроки с максимальным счётом, поэтому при равенстве очков победителей несколько. `rematch` обнуляет очки и результаты прошлого матча и запускает новый матч с первого раунда. Ошибки выбора слова, подсказок и ответа: `NO_ACTIVE_ROUND`, `NO_WORD`, `STALE_ROUND`, `NOT_ARTIST`, `INVALID_OPTION`, `WORD_ALREADY_CHOSEN`, `NOT_GUESSER`, `ALREADY_GUESSED`, `HINT_LIMIT`.
 
+## Вход после матча и портал C5
+
+После `game_over` сервер присылает каждому игроку только ему адресованное событие `portal_result`. Секреты портала и `sessionId` в клиент не попадают.
+
+| Событие | Направление | Данные |
+|---|---|---|
+| `portal_state` | Сервер → клиенту | `{"state":"player","name":"Алан","points":17}`, `{"state":"guest"}` или `{"state":"expired"}` (C4) |
+| `portal_result` | Сервер → только игроку | `{"state":"saved","totalPoints":6,"resultsCount":2,"submitted":2,"alreadySaved":0}` |
+| `portal_result` | Сервер → только игроку | `{"state":"login_required","canLogin":true,"totalPoints":6,"resultsCount":2}` |
+| `portal_result` | Сервер → только игроку | `{"state":"error","totalPoints":6,"resultsCount":2,"message":"…"}` |
+| `portal_login` | Клиент → сервер | `{"login":"…","password":"…"}`; только для гостя с `sessionId` |
+| `retry_result` | Клиент → сервер | Без аргументов; повторяет только ещё не отправленные результаты |
+
+Для авторизованного игрока сервер сам вызывает `POST /api/sessions/{sessionId}/points` по каждому верному ответу (`missionId`, `points` 0–3, целый `deltaTime` в секундах). Гостю начисление не отправляется до успешного `POST /api/account/login`; после входа сервер отправляет накопленные результаты и обновляет `portal_state`. Повторные `portal_login` и `retry_result` не создают дубликатов. Ошибки входа: `PORTAL_LOGIN_FAILED`, `PORTAL_UNAVAILABLE`, `PORTAL_SESSION_MISSING`.
+
 ## Словарь B1
 
 В HTTP и событиях лобби нет самих миссий, вариантов ответа и слов. Доступ к ним есть только у серверного модуля словаря. События матча выше не раскрывают `teacher_description` и `accepted_answers`; секреты портала не добавлены.

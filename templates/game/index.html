@@ -144,6 +144,20 @@
             <ol id="results-list" class="score-list results-list" aria-label="Итоговая таблица"></ol>
             <button id="rematch" type="button" class="btn primary" hidden>{{ icon('play') }} Сыграть ещё</button>
             <p class="field-hint" id="rematch-hint" role="status"></p>
+            <section id="portal-result" class="portal-result" aria-labelledby="portal-result-title" hidden>
+              <h3 id="portal-result-title">Результат на портале</h3>
+              <p id="portal-result-status" role="status"></p>
+              <form id="portal-login-form" novalidate hidden>
+                <p class="field-hint">Войди в аккаунт Рудзынга, чтобы сохранить баллы. Нет аккаунта? <a href="https://рудзынг.рф/Account/Register" target="_blank" rel="noopener noreferrer">Зарегистрироваться на портале</a>.</p>
+                <label for="portal-login">Логин</label>
+                <div class="input-wrap">{{ icon('person') }}<input id="portal-login" name="login" autocomplete="username" maxlength="256" required></div>
+                <label for="portal-password">Пароль</label>
+                <div class="input-wrap">{{ icon('key') }}<input id="portal-password" name="password" type="password" autocomplete="current-password" maxlength="1024" required></div>
+                <p id="portal-login-error" class="notice" role="alert" hidden></p>
+                <button id="portal-login-submit" type="submit" class="btn primary">Войти и сохранить результат</button>
+              </form>
+              <button id="retry-result" type="button" class="btn secondary" hidden>Повторить отправку</button>
+            </section>
             <button id="leave-results" type="button" class="text-btn leave" data-leave>{{ icon('door') }} Выйти из комнаты</button>
           </section>
         </div>
