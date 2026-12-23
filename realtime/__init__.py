@@ -13,6 +13,7 @@ def register_events(
     draw_options=None,
     resolve_launch=None,
     portal_results=None,
+    launches=None,
 ):
     @socketio.on("probe", namespace="/diagnostics")
     def handle_probe():
@@ -27,4 +28,5 @@ def register_events(
         draw_options=draw_options,
         resolve_launch=resolve_launch,
         portal_results=portal_results,
+        launches=launches,
     )

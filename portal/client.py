@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import http.client
 import json
 import re
+import socket
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
@@ -15,6 +16,10 @@ MAX_RESPONSE = 16_384
 
 class PortalError(Exception):
     """The portal is unavailable or returned something other than its contract."""
+
+
+class PointsNotApplied(PortalError):
+    """Known pre-send failure or explicit rejection; safe to try later."""
 
 
 class PortalLoginError(PortalError):
@@ -63,7 +68,7 @@ def _valid_session(session_id):
     )
 
 
-def _request(base, key, path, payload=None, timeout=3):
+def _request(base, key, path, payload=None, timeout=3, *, writing_points=False):
     headers = {"X-API-Key": key, "Accept": "application/json"}
     data = None
     if payload is not None:
@@ -77,17 +82,28 @@ def _request(base, key, path, payload=None, timeout=3):
     )
     try:
         with build_opener(NoRedirect()).open(req, timeout=timeout) as response:
+            if writing_points and response.status not in (200, 201, 204):
+                # 202, for example, only acknowledges asynchronous acceptance.
+                raise PortalError("points outcome unconfirmed")
             if not 200 <= response.status < 300:
                 raise PortalError("unexpected status")
             raw = response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
         status = exc.code
         exc.close()
+        if writing_points:
+            if status in (400, 401, 403, 404, 405, 415, 422, 429):
+                raise PointsNotApplied("points rejected") from None
+            # A gateway or portal can fail *after* applying a POST.
+            raise PortalError("points outcome unconfirmed") from None
         if status in (400, 401, 403):
             raise PortalLoginError("login rejected") from None
         raise PortalError("unexpected status") from None
     except (OSError, URLError, ValueError, UnicodeError,
-            http.client.HTTPException, RecursionError):
+            http.client.HTTPException, RecursionError) as exc:
+        cause = exc.reason if isinstance(exc, URLError) else exc
+        if writing_points and isinstance(cause, (ConnectionRefusedError, socket.gaierror)):
+            raise PointsNotApplied("connection not established") from None
         raise PortalError("invalid portal response") from None
     if len(raw) > MAX_RESPONSE:
         raise PortalError("oversized response")
@@ -156,16 +172,19 @@ def login(base_url, key, session_id, login_name, password):
 
 
 def send_points(base_url, key, session_id, mission_id, points, delta_time):
-    """POST one mission result to the portal; 2xx is success."""
+    """POST one mission result to the portal; only a completed response is success."""
     if not _valid_session(session_id):
-        raise PortalError("invalid session")
+        raise PointsNotApplied("invalid session")
     if type(mission_id) is not int:
-        raise PortalError("invalid mission id")
+        raise PointsNotApplied("invalid mission id")
     if type(points) is not int or not 0 <= points <= 3:
-        raise PortalError("invalid points")
+        raise PointsNotApplied("invalid points")
     if type(delta_time) is not int or delta_time < 0:
-        raise PortalError("invalid deltaTime")
-    base = _portal_base(base_url, key)
+        raise PointsNotApplied("invalid deltaTime")
+    try:
+        base = _portal_base(base_url, key)
+    except PortalError as exc:
+        raise PointsNotApplied(str(exc)) from None
     _request(
         base,
         key,
@@ -175,4 +194,5 @@ def send_points(base_url, key, session_id, mission_id, points, delta_time):
             "points": points,
             "deltaTime": delta_time,
         },
+        writing_points=True,
     )

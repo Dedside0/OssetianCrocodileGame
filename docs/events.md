@@ -103,9 +103,11 @@ socket.emit("probe");
 | `portal_result` | Сервер → только игроку | `{"state":"login_required","canLogin":true,"totalPoints":6,"resultsCount":2}` |
 | `portal_result` | Сервер → только игроку | `{"state":"error","totalPoints":6,"resultsCount":2,"message":"…"}` |
 | `portal_login` | Клиент → сервер | `{"login":"…","password":"…"}`; только для гостя с `sessionId` |
-| `retry_result` | Клиент → сервер | Без аргументов; повторяет только ещё не отправленные результаты |
+| `portal_result` | Сервер → только игроку | `{"state":"unconfirmed","unconfirmed":1,"pending":0,"canRetry":false,"matchId":"…"}`; спорное начисление нельзя повторить |
+| `portal_pending` | Клиент → сервер | Восстанавливает личные незакрытые результаты вкладки; ничего не начисляет |
+| `retry_result` | Клиент → сервер | Необязательный `{"matchId":"…"}` выбирает матч в очереди подтверждённой сервером сессии. Отправляются только заведомо неотправленные строки |
 
-Для авторизованного игрока сервер сам вызывает `POST /api/sessions/{sessionId}/points` по каждому верному ответу (`missionId`, `points` 0–3, целый `deltaTime` в секундах). Гостю начисление не отправляется до успешного `POST /api/account/login`; после входа сервер отправляет накопленные результаты и обновляет `portal_state`. Повторные `portal_login` и `retry_result` не создают дубликатов. Ошибки входа: `PORTAL_LOGIN_FAILED`, `PORTAL_UNAVAILABLE`, `PORTAL_SESSION_MISSING`.
+Для авторизованного игрока сервер сам вызывает `POST /api/sessions/{sessionId}/points` по каждому верному ответу (`missionId`, `points` 0–3, целый `deltaTime` в секундах). Гостю начисление не отправляется до успешного `POST /api/account/login`; после входа сервер отправляет накопленные результаты и обновляет `portal_state`. Локальный журнал хранится 30 дней, переживает реванш, выход и рестарт. При потере подтверждения спорный POST не повторяют; см. [порядок сверки](portal-sessions.md#сверка-неоднозначного-исхода). Ошибки входа: `PORTAL_LOGIN_FAILED`, `PORTAL_UNAVAILABLE`, `PORTAL_SESSION_MISSING`.
 
 ## Словарь B1
 

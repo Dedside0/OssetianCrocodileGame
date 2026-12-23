@@ -55,6 +55,25 @@ class LaunchStore:
             self.records.pop(key, None)
         return None
 
+    def bind_profile(self, ticket, session_id, profile):
+        """Upgrade this live, verified grant; never switch an already bound account."""
+        with self.lock:
+            now = self.clock()
+            current = self.records.get(ticket)
+            if not current or current[0] <= now or current[1].session_id != session_id:
+                return None
+            if current[1].profile and str(current[1].profile.user_id) != str(profile.user_id):
+                return None
+            updated = Launch(session_id, profile, "player")
+            # A fresh launch for the identical verified portal session is the same
+            # grant. Never change grants already bound to another account.
+            for key, (expires, launch) in self.records.items():
+                if expires > now and launch.session_id == session_id and (
+                    not launch.profile or str(launch.profile.user_id) == str(profile.user_id)
+                ):
+                    self.records[key] = (expires, updated)
+            return updated
+
 
 def current_launch():
     """For C5: resolve the caller inside a Socket.IO handler; never trust a player ID from JS."""

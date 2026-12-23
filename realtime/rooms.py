@@ -3,9 +3,8 @@
 from itertools import count
 from threading import RLock, Timer
 
-from flask import request
+from flask import request, session
 
-from portal import Launch
 from portal.client import PortalError, PortalLoginError
 from rooms import RoomError, RoomStore
 
@@ -33,6 +32,7 @@ def register_room_events(
     timer_factory=None,
     resolve_launch=None,
     portal_results=None,
+    launches=None,
 ):
     """Install room handlers linked to the server-side topic catalog."""
     store = (
@@ -46,7 +46,7 @@ def register_room_events(
     timer_versions = {}
     versions = count(1)
     identities = {}
-    announced_matches = {}
+    login_locks = tuple(RLock() for _ in range(32))
 
     def emit(event, payload, target):
         socketio.emit(event, payload, to=target, namespace=NAMESPACE)
@@ -61,61 +61,50 @@ def register_room_events(
         emit("room_error", payload, sid)
         return {"ok": False, **payload}
 
-    def emit_player_result(sid, player, match_id):
-        """Emit private result state and submit only authorized profiles."""
+    def capture_finished(code):
+        # Called under dispatch_lock, before rematch/leave can reset the room.
         if portal_results is None:
             return None
-        results = player["results"]
-        total = sum(item["points"] for item in results)
-        base = {
-            "matchId": match_id,
-            "totalPoints": total,
-            "resultsCount": len(results),
-        }
-        launch = identities.get(sid)
-        session_id = getattr(launch, "session_id", None) if launch else None
-        profile = getattr(launch, "profile", None) if launch else None
-        if not session_id:
-            emit("portal_result", {
-                "state": "login_required", "canLogin": False, **base,
-            }, sid)
-            return False
-        if profile is None:
-            emit("portal_result", {
-                "state": "login_required", "canLogin": True, **base,
-            }, sid)
-            return False
-        if not results:
-            emit("portal_result", {
-                "state": "saved", "submitted": 0, "alreadySaved": 0, **base,
-            }, sid)
-            return True
-        try:
-            summary = portal_results.submit(
-                session_id, match_id, player["id"], results
-            )
-        except PortalError:
-            emit("portal_result", {
-                "state": "error",
-                "message": "Не удалось сохранить результат на портале. Попробуй ещё раз.",
-                **base,
-            }, sid)
-            return False
-        emit("portal_result", {"state": "saved", **base, **summary}, sid)
-        return True
-
-    def after_match(code):
-        if portal_results is None:
-            return
         records = store.match_records(code)
-        if records is None:
-            return
-        match_id = records["matchId"]
-        if announced_matches.get(code) == match_id:
-            return
-        announced_matches[code] = match_id
+        if not records or not records["finished"]:
+            return None
+        entries = []
         for player in records["players"]:
-            emit_player_result(player["sid"], player, match_id)
+            ticket, initial = identities.get(player["sid"], (None, None))
+            live = launches.get(ticket)
+            entries.append((player["sid"], ticket, live or initial, player))
+        portal_results.capture(records["matchId"], entries)
+        return records["matchId"], entries
+
+    def deliver_finished(frozen):
+        # Network I/O is outside the room lock; only frozen records are used.
+        if frozen is None:
+            return
+        match_id, entries = frozen
+        for sid, ticket, initial, player in entries:
+            launch = launches.get(ticket)
+            if launch and launch.session_id and initial and launch.session_id == initial.session_id:
+                result = portal_results.summary(launch, (match_id, player["id"]), submit=True)
+            else:
+                result = {"state": "login_required", "canLogin": False, "matchId": match_id,
+                          "resultsCount": len(player["results"]),
+                          "totalPoints": sum(r["points"] for r in player["results"])}
+            if result is not None:
+                emit("portal_result", result, sid)
+
+    def publish_owned(sid, launch, *, match_id=None, submit=False, restore=False):
+        if not launch or not launch.session_id:
+            return False
+        refs = portal_results.owned(launch, match_id=match_id, pending_only=not match_id)
+        if not refs and not restore and not match_id:
+            refs = portal_results.owned(launch)[-1:]  # repeat on the final result is a no-op
+        states = []
+        for ref in refs:
+            result = portal_results.summary(launch, ref, submit=submit)
+            if result is not None:
+                emit("portal_result", result, sid)
+                states.append(result["state"])
+        return bool(states) and all(state == "saved" for state in states)
 
     def send_options(options, artist_sid):
         if options is not None and artist_sid is not None:
@@ -138,7 +127,7 @@ def register_room_events(
         def fire():
             if timer_versions.get(code) != version:
                 return
-            game_over_code = None
+            frozen = None
             with dispatch_lock:
                 if timer_versions.get(code) != version:
                     return
@@ -156,9 +145,8 @@ def register_room_events(
                     emit_round_change(result)
                     arm_timer(code, result.timer)
                     if result.game_over is not None:
-                        game_over_code = code
-            if game_over_code is not None:
-                after_match(game_over_code)
+                        frozen = capture_finished(code)
+            deliver_finished(frozen)
 
         handle = timer_factory(timer["delay"], fire)
         if timer_versions.get(code) == version:
@@ -191,7 +179,6 @@ def register_room_events(
             except RoomError as exc:
                 return reject(sid, exc)
             channel = _channel(result.code)
-            announced_matches.pop(result.code, None)
             emit("room_state", result.state, channel)
             emit("round_started", result.round_started, channel)
             send_options(result.word_options, result.artist_sid)
@@ -232,7 +219,7 @@ def register_room_events(
                         on_empty(removed.code)
                     return {"ok": False}
             launch = resolve_launch() if resolve_launch is not None else None
-            identities[sid] = launch
+            identities[sid] = (session.get("portal_ticket"), launch)
             emit("room_state", result.state, channel if result.added else sid)
             return {"ok": True, "playerId": result.player_id}
 
@@ -284,7 +271,7 @@ def register_room_events(
     @socketio.on("guess", namespace=NAMESPACE)
     def guess(data=None, *extra):
         sid = request.sid
-        game_over_code = None
+        frozen = None
         with dispatch_lock:
             if not socketio.server.manager.is_connected(sid, NAMESPACE):
                 return {"ok": False}
@@ -301,14 +288,13 @@ def register_room_events(
                 emit_round_change(result)
                 arm_timer(result.code, result.timer)
                 if result.game_over is not None:
-                    game_over_code = result.code
-        if game_over_code is not None:
-            after_match(game_over_code)
+                    frozen = capture_finished(result.code)
+        deliver_finished(frozen)
         return {"ok": True}
 
     def depart():
         sid = request.sid
-        game_over_code = None
+        frozen = None
         with dispatch_lock:
             identities.pop(sid, None)
             result = store.leave(sid)
@@ -324,16 +310,20 @@ def register_room_events(
                     send_options(result.word_options, result.artist_sid)
                     if result.game_over is not None:
                         emit("game_over", result.game_over, channel)
-                        game_over_code = result.code
+                        frozen = capture_finished(result.code)
                     emit("room_state", result.state, channel)
                     arm_timer(result.code, result.timer)
                 else:
                     cancel_timer(result.code)
-                    announced_matches.pop(result.code, None)
                     if on_empty:
                         on_empty(result.code)
-        if game_over_code is not None:
-            after_match(game_over_code)
+        deliver_finished(frozen)
+        return {"ok": True}
+
+    @socketio.on("portal_pending", namespace=NAMESPACE)
+    def portal_pending(*_ignored):
+        if portal_results is not None:
+            publish_owned(request.sid, resolve_launch(), restore=True)
         return {"ok": True}
 
     @socketio.on("portal_login", namespace=NAMESPACE)
@@ -341,68 +331,45 @@ def register_room_events(
         sid = request.sid
         if portal_results is None:
             return portal_fail(sid, "PORTAL_UNAVAILABLE", "Портал недоступен.")
-        if not socketio.server.manager.is_connected(sid, NAMESPACE):
-            return {"ok": False}
         data = data if isinstance(data, dict) and not extra else {}
-        with dispatch_lock:
-            launch = identities.get(sid)
-            session_id = getattr(launch, "session_id", None) if launch else None
-            ref = store.player_location(sid)
-        if ref is None:
-            return reject(sid, RoomError("NOT_IN_ROOM"))
-        if not session_id:
-            return portal_fail(
-                sid, "PORTAL_SESSION_MISSING",
-                "Вход в рейтинг доступен только при запуске игры из портала.",
-            )
-        try:
-            profile = portal_results.login(
-                session_id, data.get("login"), data.get("password")
-            )
-        except PortalLoginError:
-            return portal_fail(
-                sid, "PORTAL_LOGIN_FAILED", "Неверный логин или пароль."
-            )
-        except PortalError:
-            return portal_fail(
-                sid, "PORTAL_UNAVAILABLE", "Портал недоступен. Попробуй позже."
-            )
-        updated = Launch(session_id, profile, "player")
-        identities[sid] = updated
-        emit("portal_state", updated.public(), sid)
-        records = store.match_records(ref["code"])
-        player = next(
-            (p for p in records["players"] if p["id"] == ref["id"]),
-            None,
-        ) if records else None
-        if player is None or records is None:
-            emit("portal_result", {
-                "state": "saved", "totalPoints": 0, "resultsCount": 0,
-                "submitted": 0, "alreadySaved": 0,
-            }, sid)
-            return {"ok": True, "saved": True}
-        saved = emit_player_result(sid, player, records["matchId"])
-        return {"ok": True, "saved": bool(saved)}
+        launch = resolve_launch()
+        if not launch or not launch.session_id:
+            return portal_fail(sid, "PORTAL_SESSION_MISSING",
+                               "Вход в рейтинг доступен только при запуске игры из портала.")
+        session_id = launch.session_id
+        # Serialize first binding for identical grants, not ordinary gameplay.
+        with login_locks[hash(session_id) % len(login_locks)]:
+            launch = resolve_launch()
+            if not launch or launch.session_id != session_id:
+                return portal_fail(sid, "PORTAL_SESSION_MISSING", "Сессия истекла.")
+            if not portal_results.owned(launch):
+                return portal_fail(sid, "PORTAL_RESULT_MISSING", "Нет завершённых матчей для этого запуска.")
+            if not launch.profile:
+                try:
+                    profile = portal_results.login(session_id, data.get("login"), data.get("password"))
+                except PortalLoginError:
+                    return portal_fail(sid, "PORTAL_LOGIN_FAILED", "Неверный логин или пароль.")
+                except PortalError:
+                    return portal_fail(sid, "PORTAL_UNAVAILABLE", "Портал недоступен. Попробуй позже.")
+                launch = launches.bind_profile(session.get("portal_ticket"), session_id, profile)
+                if launch is None:
+                    return portal_fail(sid, "PORTAL_SESSION_MISSING", "Сессия изменилась. Открой игру из портала.")
+        emit("portal_state", launch.public(), sid)
+        return {"ok": True, "saved": publish_owned(sid, launch, submit=True)}
 
     @socketio.on("retry_result", namespace=NAMESPACE)
-    def retry_result(*_ignored):
+    def retry_result(data=None, *extra):
         sid = request.sid
         if portal_results is None:
             return portal_fail(sid, "PORTAL_UNAVAILABLE", "Портал недоступен.")
-        if not socketio.server.manager.is_connected(sid, NAMESPACE):
-            return {"ok": False}
-        ref = store.player_location(sid)
-        if ref is None:
-            return reject(sid, RoomError("NOT_IN_ROOM"))
-        records = store.match_records(ref["code"])
-        player = next(
-            (p for p in records["players"] if p["id"] == ref["id"]),
-            None,
-        ) if records else None
-        if player is None or records is None:
-            return reject(sid, RoomError("ROOM_NOT_FOUND"))
-        saved = emit_player_result(sid, player, records["matchId"])
-        return {"ok": True, "saved": bool(saved)}
+        launch = resolve_launch()
+        if not launch or not launch.session_id:
+            return portal_fail(sid, "PORTAL_SESSION_MISSING", "Открой игру из портала.")
+        # An optional match selects the item; authorization is always server-side.
+        match_id = data.get("matchId") if isinstance(data, dict) else None
+        if extra or (match_id is not None and (not isinstance(match_id, str) or len(match_id) > 64)):
+            return portal_fail(sid, "PORTAL_RESULT_MISSING", "Матч не найден.")
+        return {"ok": True, "saved": publish_owned(sid, launch, match_id=match_id, submit=True)}
 
     @socketio.on("leave_room", namespace=NAMESPACE)
     def leave_room(*_ignored):

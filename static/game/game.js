@@ -14,6 +14,8 @@
   let round = null, wordOptions = null, chosenWord = null, selfGuessedRound = null;
   let hintsLeft = 3, hints = [], guessFeedback = "";
   let chatMessages = [], gameOver = null;
+  const portalHistory = new Map();
+  let lastSavedResult = null;
   let portalProfile = null, portalResultState = null, portalLoginError = "";
 
   function icon(name) {
@@ -39,6 +41,7 @@
     }
     syncButtons();
     updateTimer();
+    renderPortalResult();
   }
   function currentRoundId() { return round?.roundId || room?.roundId || null; }
   function currentPhase() { return room?.status === "playing" ? (room.phase || round?.phase || null) : null; }
@@ -122,13 +125,28 @@
   }
   function renderPortalResult() {
     const box = byId("portal-result"); if (!box) return;
-    const show = screen === "results" && Boolean(gameOver);
-    box.hidden = !show;
-    if (!show) return;
+    const finalScreen = screen === "results" && Boolean(gameOver);
+    const open = [...portalHistory.values()].filter(r =>
+      (r.state !== "saved" && (r.canLogin !== false || r.state !== "login_required")) ||
+      (finalScreen && r.matchId === gameOver.matchId));
+    if (!finalScreen && lastSavedResult && !open.some(r => r.resultId === lastSavedResult.resultId)) open.push(lastSavedResult);
+    const selected = open.find(r => r.resultId === portalResultState?.resultId) ||
+      open.find(r => r.matchId === gameOver?.matchId) || open[0];
+    portalResultState = selected || null;
+    box.hidden = !finalScreen && !selected;
+    if (box.hidden) return;
+    const history = byId("portal-history");
+    byId("portal-history-label").hidden = open.length < 2;
+    history.replaceChildren(...open.map(r => {
+      const o = document.createElement("option"); o.value = r.resultId;
+      o.textContent = "Матч " + r.matchId.slice(0, 8) + " · " + r.totalPoints + " балл(ов)";
+      o.selected = r === selected; return o;
+    }));
+    byId("portal-dismiss").hidden = !selected || selected !== lastSavedResult || finalScreen;
     const status = byId("portal-result-status");
     const form = byId("portal-login-form");
     const retry = byId("retry-result");
-    status.textContent = ""; form.hidden = true; retry.hidden = true;
+    status.textContent = ""; form.hidden = true; retry.hidden = true; retry.textContent = "Повторить отправку";
     const result = portalResultState;
     if (!result) {
       if (portalProfile?.state === "player") status.textContent = "Сохраняем результат на портале…";
@@ -152,6 +170,11 @@
       } else {
         status.textContent = "Игра запущена вне портала — вход в рейтинг доступен только при запуске из Рудзынга.";
       }
+    } else if (result.state === "unconfirmed") {
+      status.textContent = result.message + " Матч: " + result.matchId +
+        ". Для сверки у администратора: " + result.unconfirmed + ".";
+      retry.textContent = "Отправить только неотправленные баллы";
+      retry.hidden = !result.canRetry;
     } else if (result.state === "error") {
       status.textContent = result.message || "Не удалось сохранить результат на портале.";
       retry.hidden = false;
@@ -451,11 +474,15 @@
     if (typeof window.io !== "function") { setConnection("offline", msg.offline); say(msg.noClient); return; }
     socket = window.io("/", {auth: portalTicket ? {portalSession: portalTicket} : {}});
     socket.on("portal_state", showPortal);
-    socket.on("connect", () => { setConnection("online", msg.online); if (bannerKind === "network") say(); });
+    socket.on("connect", () => {
+      setConnection("online", msg.online); if (bannerKind === "network") say();
+      if (portalTicket) socket.emit("portal_pending");
+    });
     socket.on("connect_error", () => { setConnection("offline", msg.connecting); if (!notice.textContent || bannerKind === "network") say(msg.connectionError, "network"); });
     socket.on("disconnect", () => {
       const interrupted = Boolean(room || playerId || pending || screen === "lobby" || screen === "game" || screen === "results");
-      setConnection("offline", msg.connecting); resetRoom();
+      portalHistory.clear(); lastSavedResult = null;
+      setConnection("offline", msg.connecting); resetRoom(); renderPortalResult();
       if (interrupted) { show("home"); say(msg.disconnected); }
     });
     socket.on("room_error", (e) => { if (pending) say(e?.message || msg.errors[e?.code] || msg.failure); });
@@ -483,6 +510,9 @@
       hintsLeft = 3; hints = []; guessFeedback = ""; updateGuessFeedback("");
       if (payload.round === 1) {
         chatMessages = []; gameOver = null;
+        for (const [k,r] of portalHistory) {
+          if (r.state === "saved" || r.canLogin === false) portalHistory.delete(k);
+        }
         portalResultState = null; setPortalLoginError("");
       }
       if (room) {
@@ -538,7 +568,16 @@
     });
     socket.on("portal_result", (payload) => {
       if (!payload) return;
-      portalResultState = payload;
+      const key = payload.resultId || payload.matchId;
+      if (!key) return;
+      const result = {...payload, resultId: key};
+      // Keep outstanding matches selectable across rematch/leave. A settled
+      // result from an older match need not stay in this tab's memory.
+      if (result.state === "saved" && result.matchId !== gameOver?.matchId) {
+        portalHistory.delete(key); lastSavedResult = result;
+      }
+      else portalHistory.set(key, result);
+      if (!portalResultState || result.matchId === gameOver?.matchId) portalResultState = result;
       renderPortalResult();
     });
     socket.on("game_over", (payload) => {
@@ -605,8 +644,12 @@
   });
   byId("portal-login").addEventListener("input", () => setPortalLoginError(""));
   byId("portal-password").addEventListener("input", () => setPortalLoginError(""));
+  byId("portal-dismiss").addEventListener("click", () => { lastSavedResult = null; renderPortalResult(); });
+  byId("portal-history").addEventListener("change", (e) => {
+    portalResultState = portalHistory.get(e.target.value) || null; renderPortalResult();
+  });
   byId("retry-result").addEventListener("click", () => {
-    command("retry_result", undefined, (ack) => {
+    command("retry_result", {matchId: portalResultState?.matchId}, (ack) => {
       if (!ack.ok) { setPortalLoginError(ack.message || "Не удалось сохранить результат."); }
     });
   });

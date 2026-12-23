@@ -40,13 +40,14 @@ def create_app(database_url=None):
 
     socketio = SocketIO(app, async_mode="threading")
     install_portal(app, socketio)
-    app.extensions["portal_results"] = PortalResults(app.config)
+    app.extensions["portal_results"] = PortalResults(app.config, missions.transaction)
     app.extensions["rooms"] = register_events(
         socketio,
         topic_exists=lambda topic: missions.get_topic(topic) is not None,
         on_empty=missions.release_room,
         draw_options=draw_options,
         resolve_launch=current_launch,
+        launches=app.extensions["portal_launches"],
         portal_results=app.extensions["portal_results"],
     )
 

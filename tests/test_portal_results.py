@@ -2,6 +2,7 @@
 
 import json
 import re
+import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,9 +59,15 @@ class PortalStub(BaseHTTPRequestHandler):
             self.reply(200, {} if account is None else account)
             return
         if self.path.startswith("/api/sessions/") and self.path.endswith("/points"):
+            if self.server.lose_next_ack and self.path == "/api/sessions/alice/points":
+                self.server.lose_next_ack = False
+                self.server.applied_before_disconnect += body["points"]
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
             if self.server.fail_points > 0:
                 self.server.fail_points -= 1
-                self.reply(503, {"error": "down"})
+                self.reply(self.server.points_error_status, {"error": "down"})
                 return
             self.reply(200, {"saved": True})
             return
@@ -81,22 +88,26 @@ class PortalResultTests(unittest.TestCase):
         thread.start()
         cls.addClassCleanup(cls.stub.server_close)
         cls.addClassCleanup(cls.stub.shutdown)
-        cls.app = create_app("sqlite+pysqlite:///:memory:")
-        cls.app.config.update(
-            PORTAL_BASE_URL=f"http://127.0.0.1:{cls.stub.server_port}",
-            PORTAL_API_KEY="fixture-key",
-        )
-        cls.addClassCleanup(cls.app.extensions["missions"].close)
-        cls.sio = cls.app.extensions["socketio"]
-        cls.store = cls.app.extensions["rooms"]
-        cls.results = cls.app.extensions["portal_results"]
-        cls.http = cls.app.test_client()
 
     def setUp(self):
+        self.app = create_app("sqlite+pysqlite:///:memory:")
+        self.app.config.update(
+            PORTAL_BASE_URL=f"http://127.0.0.1:{self.stub.server_port}",
+            PORTAL_API_KEY="fixture-key",
+        )
+        self.addCleanup(self.app.extensions["missions"].close)
+        self.sio = self.app.extensions["socketio"]
+        self.store = self.app.extensions["rooms"]
+        self.results = self.app.extensions["portal_results"]
+        self.http = self.app.test_client()
+
         self.stub.calls.clear()
         self.stub.fail_get = False
         self.stub.fail_login = False
         self.stub.fail_points = 0
+        self.stub.lose_next_ack = False
+        self.stub.applied_before_disconnect = 0
+        self.stub.points_error_status = 429  # explicitly rejected; retry is safe
         self.stub.profiles = {
             "alice": {"UserId": 10, "Name": "Алиса", "Points": 5},
             "bob": {"userId": 11, "name": "Боб", "points": 0},
@@ -135,6 +146,7 @@ class PortalResultTests(unittest.TestCase):
 
     def setup_match(self, queries):
         tickets = [self.launch(query) for query in queries]
+        self.tickets = tickets
         clients = [self.client(ticket) for ticket in tickets]
         created = clients[0].emit(
             "create_room", {"name": "Алиса", "topic": "animals"},
@@ -351,6 +363,91 @@ class PortalResultTests(unittest.TestCase):
         before = len(self.stub.calls)
         self.assertTrue(clients[0].emit("retry_result", callback=True)["ok"])
         self.assertEqual(len(self.stub.calls), before)
+
+    def test_results_survive_rematch_leave_refresh_and_login_in_another_room(self):
+        clients, ids, code = self.setup_match([
+            "?sessionId=alice", "?sessionId=bob", "?sessionId=guest"])
+        self.play_match(clients, ids, code)
+        first = self.payloads(clients[2], "portal_result")[-1]
+        self.assertTrue(clients[0].emit("rematch", callback=True)["ok"])
+        self.assertTrue(clients[2].emit("leave_room", callback=True)["ok"])
+        clients[2].disconnect()
+        guest = self.client(self.tickets[2])
+        guest.emit("portal_pending", callback=True)
+        self.assertEqual(self.payloads(guest, "portal_result")[-1]["matchId"], first["matchId"])
+        unrelated = self.client(self.launch("?sessionId=other"))
+        unrelated.emit("portal_pending", callback=True)
+        self.assertEqual(self.payloads(unrelated, "portal_result"), [])
+        self.assertFalse(unrelated.emit("retry_result", {"matchId": first["matchId"]},
+                                        callback=True)["saved"])
+        self.assertEqual(self.point_calls("guest"), [])
+        good = guest.emit("portal_login", {"login": "guest_login", "password": "good"}, callback=True)
+        self.assertTrue(good["saved"])
+        self.assertEqual(len(self.point_calls("guest")), 2)
+        self.assertEqual(self.payloads(guest, "portal_result")[-1]["totalPoints"], 6)
+        for c in clients[:2]:
+            c.emit("leave_room", callback=True)
+            c.get_received()
+        # A new room resolves the same live launch, not its original guest state.
+        ack = guest.emit("create_room", {"topic": "animals", "name": "Алан"}, callback=True)
+        new_code = self.payloads(guest, "room_state")[0]["code"]
+        new_ids = [ack["playerId"]]
+        for c in clients[:2]:
+            new_ids.append(c.emit("join_room", {"code": new_code, "name": "Игрок"},
+                                  callback=True)["playerId"])
+        self.assertTrue(guest.emit("start_game", callback=True)["ok"])
+        self.play_match([guest, *clients[:2]], new_ids, new_code)
+        fresh = self.payloads(guest, "portal_result")[-1]
+        self.assertEqual(fresh["state"], "saved")
+        self.assertNotEqual(fresh["matchId"], first["matchId"])
+        self.assertEqual(len(self.point_calls("guest")), 4)
+
+    def test_two_outstanding_matches_are_credited_after_one_login(self):
+        clients, ids, code = self.setup_match([
+            "?sessionId=alice", "?sessionId=bob", "?sessionId=guest"])
+        self.play_match(clients, ids, code)
+        self.assertTrue(clients[0].emit("rematch", callback=True)["ok"])
+        self.play_match(clients, ids, code)
+        initial = self.payloads(clients[2], "portal_result")
+        self.assertEqual(len({r["matchId"] for r in initial}), 2)
+        self.assertTrue(clients[2].emit("portal_login",
+                       {"login": "guest_login", "password": "good"}, callback=True)["saved"])
+        results = self.payloads(clients[2], "portal_result")
+        self.assertEqual([r["totalPoints"] for r in results], [6, 6])
+        self.assertEqual(len(self.point_calls("guest")), 4)
+
+    def test_remote_commit_without_reply_is_not_replayed_from_second_tab(self):
+        clients, ids, code = self.setup_match([
+            "?sessionId=alice", "?sessionId=bob", "?sessionId=guest"])
+        self.stub.lose_next_ack = True
+        self.play_match(clients, ids, code)
+        result = self.payloads(clients[0], "portal_result")[-1]
+        self.assertEqual((result["state"], result["unconfirmed"], result["pending"]),
+                         ("unconfirmed", 1, 1))
+        self.assertEqual(self.stub.applied_before_disconnect, 3)
+        self.assertEqual(len(self.point_calls("alice")), 1)
+        self.assertTrue(clients[0].emit("rematch", callback=True)["ok"])
+        fresh = self.client(self.launch("?sessionId=alice"))
+        fresh.emit("portal_pending", callback=True)
+        self.assertEqual(self.payloads(fresh, "portal_result")[-1]["matchId"], result["matchId"])
+        for c in (fresh, clients[0], fresh):
+            self.assertFalse(c.emit("retry_result", {"matchId": result["matchId"]},
+                                    callback=True)["saved"])
+            final = self.payloads(c, "portal_result")[-1]
+            self.assertEqual((final["unconfirmed"], final["pending"], final["canRetry"]),
+                             (1, 0, False))
+        self.assertEqual(len(self.point_calls("alice")), 2)  # two original rewards, not three
+
+    def test_gateway_failure_is_not_proof_of_nonpayment(self):
+        clients, ids, code = self.setup_match([
+            "?sessionId=alice", "?sessionId=bob", "?sessionId=guest"])
+        self.stub.fail_points = 1
+        self.stub.points_error_status = 503
+        self.play_match(clients, ids, code)
+        self.assertEqual(self.payloads(clients[0], "portal_result")[-1]["state"], "unconfirmed")
+        for _ in range(2):
+            self.assertFalse(clients[0].emit("retry_result", callback=True)["saved"])
+        self.assertEqual(len(self.point_calls("alice")), 2)
 
     def test_portal_client_rejects_invalid_points_and_time(self):
         base = self.app.config["PORTAL_BASE_URL"]
