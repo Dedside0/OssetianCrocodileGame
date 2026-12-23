@@ -612,6 +612,9 @@ class RoomStore:
             ended = started = over = None
             options = artist_sid = None
             if room.status == "playing":
+                # Prune first: finishing this round may immediately pop the next artist.
+                if departed.id in room.artist_queue:
+                    room.artist_queue.remove(departed.id)
                 if room.artist_id == departed.id:
                     ended, started, over = self._advance_after_round(
                         room, "artist_left"
@@ -624,9 +627,6 @@ class RoomStore:
                     ended, started, over = self._advance_after_round(
                         room, "all_guessed"
                     )
-                elif departed.id in room.artist_queue:
-                    # A future artist must not leave an empty drawing slot.
-                    room.artist_queue.remove(departed.id)
                 if started is not None:
                     options, artist_sid = self._options(room)
 
