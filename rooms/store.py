@@ -241,6 +241,8 @@ class RoomStore:
                 raise RoomError("NOT_HOST")
             if len(room.players) < MIN_PLAYERS:
                 raise RoomError("TOO_FEW_PLAYERS")
+            for player in room.players.values():
+                player.score = 0
             room.status = "playing"
             room.round = 0
             # The queue holds public player IDs, never connection SIDs.
@@ -350,6 +352,14 @@ class RoomStore:
             return ended, self._begin_round(room), None
         return ended, None, self._finish_match(room)
 
+    @staticmethod
+    def _all_guessed(room):
+        return all(
+            p.id in room.guessed
+            for p in room.players.values()
+            if p.id != room.artist_id
+        )
+
     def leave(self, sid):
         """Remove a member and settle host/round/match state in one snapshot.
 
@@ -374,6 +384,9 @@ class RoomStore:
             ended = started = over = None
             options = artist_sid = None
             if room.status == "playing":
+                # Prune first: finishing this round may immediately pop the next artist.
+                if departed.id in room.artist_queue:
+                    room.artist_queue.remove(departed.id)
                 if room.artist_id == departed.id:
                     ended, started, over = self._advance_after_round(
                         room, "artist_left"
@@ -382,9 +395,10 @@ class RoomStore:
                     ended, started, over = self._advance_after_round(
                         room, "not_enough_players"
                     )
-                elif departed.id in room.artist_queue:
-                    # A future artist must not leave an empty drawing slot.
-                    room.artist_queue.remove(departed.id)
+                elif room.chosen is not None and self._all_guessed(room):
+                    ended, started, over = self._advance_after_round(
+                        room, "all_guessed"
+                    )
                 if started is not None:
                     options, artist_sid = self._options(room)
 
@@ -440,11 +454,7 @@ class RoomStore:
 
             ended = started = over = None
             options = artist_sid = None
-            if all(
-                p.id in room.guessed
-                for p in room.players.values()
-                if p.id != room.artist_id
-            ):
+            if self._all_guessed(room):
                 ended, started, over = self._advance_after_round(
                     room, "all_guessed"
                 )

@@ -257,6 +257,22 @@ class AnswerEventsTests(unittest.TestCase):
             [2, 1, 1],
         )
 
+    def test_last_remaining_guesser_leaves_and_next_present_artist_gets_options(self):
+        (host, leaving, next_artist, other), ids, _ = self.setup_room(guests=3)
+        for client in (next_artist, other):
+            self.assertTrue(client.emit("guess", {"answer": "гӕды"}, callback=True)["ok"])
+        for client in (host, leaving, next_artist, other):
+            client.get_received()
+        self.assertTrue(leaving.emit("leave_room", callback=True)["ok"])
+        for client in (host, next_artist, other):
+            events = self.events(client)
+            ended = [p for n, p in events if n == "round_ended"]
+            self.assertEqual([p["reason"] for p in ended], ["all_guessed"])
+            started = [p for n, p in events if n == "round_started"]
+            self.assertEqual([(p["round"], p["artistId"]) for p in started], [(2, ids[2])])
+            options = [p["round"] for n, p in events if n == "word_options"]
+            self.assertEqual(options, [2] if client is next_artist else [])
+
     def test_match_winners_are_revealed_as_a_draw(self):
         clients, ids, _ = self.setup_room()
         host = clients[0]
@@ -284,4 +300,11 @@ class AnswerEventsTests(unittest.TestCase):
         self.assertEqual(len(over), len(clients))
         winners = over[0]["winners"]
         self.assertEqual({p["id"] for p in winners}, set(ids))
+        self.assertTrue(all(p["score"] == 4 for p in winners))
+
+        # Final standings are immutable; scores reset only when the host starts again.
+        self.assertTrue(host.emit("start_game", callback=True)["ok"])
+        for client in clients:
+            state = self.payloads(client, "room_state")[-1]
+            self.assertEqual([p["score"] for p in state["players"]], [0, 0, 0])
         self.assertTrue(all(p["score"] == 4 for p in winners))
