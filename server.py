@@ -7,6 +7,7 @@ from flask import Flask, jsonify, render_template
 from flask_socketio import SocketIO
 
 from missions import MissionStore
+from portal.access_log import PortalRequestHandler
 from portal import install_portal
 from realtime import register_events
 
@@ -65,6 +66,7 @@ def main():
         debug=False,
         use_reloader=False,
         allow_unsafe_werkzeug=True,
+        request_handler=PortalRequestHandler,
     )
 
 
