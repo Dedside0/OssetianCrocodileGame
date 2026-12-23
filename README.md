@@ -42,6 +42,8 @@ npm.cmd install --prefix .\output\playwright\runner --no-save --package-lock=fal
 node tests/browser_smoke.cjs http://127.0.0.1:5000
 ```
 
+Smoke запускают против уже поднятого локального сервера. Он проверяет полный матч в четырёх независимых контекстах браузера, разные системные часы, повтор ответа с клавиатуры, выход игрока и реванш. Чтобы выполнить только этот сценарий, задайте `CROCODILE_MATCH_ONLY=1`. При нестандартной установке укажите `CROCODILE_PLAYWRIGHT_PATH` (каталог модуля Playwright) и `CROCODILE_CHROMIUM_PATH` (исполняемый файл Chromium).
+
 ## Модули
 
 - `rooms/`: состояние лобби и членство в комнате; `realtime/rooms.py`: Socket.IO-адаптер.
