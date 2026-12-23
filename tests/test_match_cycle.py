@@ -314,6 +314,60 @@ class MatchCycleEventsTests(unittest.TestCase):
         self.assertLessEqual(guess_timer.delay, 90.0)
         self.assertIsNot(guess_timer, choice_timer)
 
+    def test_late_choice_cannot_beat_delayed_auto_choice(self):
+        (host, guest, _), _, _ = self.setup_room()
+        options = self.payloads(host, "word_options")[0]
+        self.clock.value += 15  # deadline itself is outside [start, end).
+        ack = host.emit("choose_word", {
+            "roundId": options["roundId"], "optionId": 2,
+        }, callback=True)
+        self.assertEqual((ack["ok"], ack["code"]), (False, "PHASE_EXPIRED"))
+        self.assertEqual(self.payloads(host, "chosen_word"), [])
+        self.timers.fire(self.timers.active()[-1])
+        chosen = self.payloads(host, "chosen_word")
+        self.assertEqual([(p["optionId"], p["auto"]) for p in chosen], [(1, True)])
+        self.assertEqual(self.payloads(guest, "chosen_word"), [])
+
+    def test_delayed_round_timer_does_not_accept_late_answers_or_hints(self):
+        (host, guest, other), _, code = self.setup_room()
+        rid = self.payloads(host, "word_options")[0]["roundId"]
+        self.assertTrue(host.emit("choose_word", {"roundId": rid, "optionId": 1}, callback=True)["ok"])
+        self.clock.value += 90
+        rejected = [("request_hint", {}), ("guess", {"answer": "неверно"}),
+                    ("guess", {"answer": "гӕды"})]
+        for event, body in rejected:
+            ack = guest.emit(event, {"roundId": rid, **body}, callback=True)
+            self.assertEqual((ack["ok"], ack["code"]), (False, "PHASE_EXPIRED"))
+            self.clock.value += 0.5
+        self.assertFalse(any(n in ("hint", "guess_result") for n, _ in self.events(guest)))
+        self.assertEqual(self.payloads(other, "guess_made"), [])
+        room = self.store._rooms[code]
+        self.assertEqual([p.score for p in room.players.values()], [0, 0, 0])
+        self.assertEqual(room.hints, {})
+        self.assertTrue(all(not p["results"] for p in self.store.match_records(code)["players"]))
+        timer = self.timers.active()[-1]
+        self.timers.fire(timer)
+        timer.callback()  # A duplicate wake must not settle or publish a second time.
+        self.assertEqual([p["reason"] for p in self.payloads(guest, "round_ended")], ["timeout"])
+
+    def test_last_in_time_inputs_and_server_relative_timer_samples(self):
+        (host, guest, other), _, _ = self.setup_room()
+        started = self.payloads(host, "round_started")[0]
+        self.assertEqual(started["endsAt"] - started["serverNow"], 15000)
+        rid = started["roundId"]
+        self.clock.value += 14.999
+        self.assertTrue(host.emit("choose_word", {"roundId": rid, "optionId": 2}, callback=True)["ok"])
+        state = self.payloads(guest, "room_state")[-1]
+        self.assertEqual(state["endsAt"] - state["serverNow"], 90000)
+        self.clock.value += 89.998
+        self.assertTrue(guest.emit("request_hint", {"roundId": rid}, callback=True)["ok"])
+        self.assertTrue(guest.emit("guess", {"roundId": rid, "answer": "куыдз"}, callback=True)["ok"])
+        self.assertTrue(self.payloads(guest, "guess_result")[-1]["correct"])
+        late_state = self.payloads(other, "room_state")[-1]
+        self.assertEqual(late_state["endsAt"], state["endsAt"])
+        self.assertLessEqual(late_state["endsAt"] - late_state["serverNow"], 3)
+        self.assertGreater(late_state["endsAt"] - late_state["serverNow"], 0)
+
     def test_round_timer_expires_and_starts_next_round_for_new_artist(self):
         (host, guest0, guest1), _, _ = self.setup_room()
         options = self.payloads(host, "word_options")[0]

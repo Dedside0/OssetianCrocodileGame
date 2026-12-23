@@ -13,7 +13,7 @@
   let topics = null, fetching = null, selectedTopic = null, bannerKind = "";
   let round = null, wordOptions = null, chosenWord = null, selfGuessedRound = null;
   let hintsLeft = 3, hints = [], guessFeedback = "";
-  let chatMessages = [], gameOver = null;
+  let chatMessages = [], gameOver = null, phaseClock = null;
   const portalHistory = new Map();
   let lastSavedResult = null;
   let portalProfile = null, portalResultState = null, portalLoginError = "";
@@ -72,14 +72,17 @@
     }
 
     const phase = currentPhase();
-    const canGuess = Boolean(online && !locked && room?.status === "playing"
+    const open = !phaseExpired();
+    const canType = Boolean(online && open && room?.status === "playing"
       && phase === "guessing" && !isArtist() && selfGuessedRound !== currentRoundId());
     const guessInput = byId("guess-input");
-    if (guessInput) guessInput.disabled = !canGuess;
-    byId("guess-submit").disabled = !canGuess || !guessInput?.value.trim();
-    byId("request-hint").disabled = !canGuess || hintsLeft <= 0;
+    // Disabling a focused input blurs it and dismisses a phone's keyboard.
+    // While an ACK is pending keep typing available, but don't submit twice.
+    if (guessInput) guessInput.disabled = !canType;
+    byId("guess-submit").disabled = !canType || locked || !guessInput?.value.trim();
+    byId("request-hint").disabled = !canType || locked || hintsLeft <= 0;
     document.querySelectorAll("#word-options button").forEach((b) => {
-      b.disabled = !online || locked || phase !== "choosing";
+      b.disabled = !online || locked || !open || phase !== "choosing";
     });
     byId("portal-login-submit").disabled = !online || locked;
     byId("retry-result").disabled = !online || locked;
@@ -385,17 +388,35 @@
     renderPortalResult();
     syncButtons();
   }
+  function observePhaseClock(payload) {
+    if (!payload?.roundId || !payload.phase || !Number.isFinite(payload.endsAt)
+        || !Number.isFinite(payload.serverNow)) {
+      phaseClock = null; return;
+    }
+    const key = payload.roundId + ":" + payload.phase + ":" + payload.endsAt;
+    const localEnd = performance.now() + Math.max(0, payload.endsAt - payload.serverNow);
+    // A slower, later snapshot must not increase time on an unchanged phase.
+    if (phaseClock?.key === key) phaseClock.localEnd = Math.min(phaseClock.localEnd, localEnd);
+    else phaseClock = {key, roundId: payload.roundId, phase: payload.phase, localEnd, closed: false};
+  }
+  function phaseExpired() {
+    return phaseClock?.roundId === currentRoundId() && phaseClock?.phase === currentPhase()
+      && performance.now() >= phaseClock.localEnd;
+  }
   function updateTimer() {
     const phase = currentPhase();
-    const endsAt = Number(room?.endsAt ?? round?.endsAt);
-    const active = screen === "game" && room?.status === "playing" && Number.isFinite(endsAt) && endsAt > 0 && phase;
-    const seconds = active ? Math.max(0, Math.ceil((endsAt - Date.now()) / 1000)) : 0;
+    const active = screen === "game" && room?.status === "playing" && phaseClock
+      && phaseClock.roundId === currentRoundId() && phaseClock.phase === phase;
+    const seconds = active ? Math.max(0, Math.ceil((phaseClock.localEnd - performance.now()) / 1000)) : 0;
     byId("timer-value").textContent = active ? String(seconds) : "--";
     byId("timer-label").textContent = phase === "choosing" ? "выбор слова" : phase === "guessing" ? "на ответ" : "секунд";
     byId("timer").classList.toggle("urgent", Boolean(active && seconds <= 10));
+    if (active && !seconds && !phaseClock.closed) {
+      phaseClock.closed = true; syncButtons();
+    }
   }
   function resetGameState() {
-    round = null; wordOptions = null; chosenWord = null; selfGuessedRound = null;
+    phaseClock = null; round = null; wordOptions = null; chosenWord = null; selfGuessedRound = null;
     hintsLeft = 3; hints = []; guessFeedback = ""; chatMessages = []; gameOver = null;
     portalResultState = null; setPortalLoginError("");
     const input = byId("guess-input"); if (input) input.value = "";
@@ -491,7 +512,7 @@
       if (room && room.code !== s.code) return;
       if (!pending && !playerId) return;
       if (pending?.event === "leave_room") return;
-      room = s;
+      room = s; observePhaseClock(s);
       if (s.status === "playing") {
         round = {...(round || {}), round: s.round, roundId: s.roundId, artistId: s.artistId, phase: s.phase, endsAt: s.endsAt};
         if (screen !== "game") show("game");
@@ -505,6 +526,8 @@
     });
     socket.on("round_started", (payload) => {
       if (!payload || typeof payload.roundId !== "string") return;
+      observePhaseClock(payload);
+      byId("guess-input").value = "";
       round = {round: payload.round, roundId: payload.roundId, artistId: payload.artistId, phase: payload.phase || "choosing", endsAt: payload.endsAt};
       wordOptions = null; chosenWord = null; selfGuessedRound = null;
       hintsLeft = 3; hints = []; guessFeedback = ""; updateGuessFeedback("");
@@ -617,7 +640,7 @@
   byId("guess-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const input = byId("guess-input"), answer = input.value.trim();
-    if (!answer || currentPhase() !== "guessing" || isArtist() || pending) return;
+    if (!answer || input.disabled || currentPhase() !== "guessing" || phaseExpired() || isArtist() || pending) return;
     input.value = ""; updateGuessFeedback(""); syncButtons();
     command("guess", {answer, roundId: currentRoundId()});
   });

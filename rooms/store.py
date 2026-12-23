@@ -31,6 +31,7 @@ MESSAGES = {
     "GAME_ALREADY_STARTED": "Игра в этой комнате уже началась.",
     "NO_ACTIVE_ROUND": "Сейчас нет активного раунда.",
     "NO_WORD": "Для раунда ещё не выбрано слово.",
+    "PHASE_EXPIRED": "Время этой фазы раунда истекло.",
     "STALE_ROUND": "Ответ относится к завершённому раунду.",
     "NOT_ARTIST": "Выбрать слово может только художник.",
     "INVALID_OPTION": "Такой вариант слова не предлагался.",
@@ -234,6 +235,17 @@ class RoomStore:
         self._draw_options = draw_options
         self._now = clock or time.time
 
+    def server_now_ms(self):
+        """Use the same clock for display metadata and authoritative deadlines."""
+        return int(self._now() * 1000)
+
+    def _require_open_phase(self, room):
+        # The scheduled transition can still be queued on the dispatch lock.
+        now = self._now()
+        if room.phase_deadline is not None and now >= room.phase_deadline:
+            raise RoomError("PHASE_EXPIRED")
+        return now
+
     def _new_code(self):
         # Random starting point, then bounded probing even under collisions.
         alphabet = string.ascii_uppercase
@@ -374,10 +386,10 @@ class RoomStore:
             payload["auto"] = True
         return payload
 
-    def _set_chosen(self, room, option):
+    def _set_chosen(self, room, option, now):
         room.chosen = option
         room.phase = "guessing"
-        room.guess_started_at = self._now()
+        room.guess_started_at = now
         room.phase_deadline = room.guess_started_at + ROUND_SECONDS
 
     def _begin_round(self, room):
@@ -434,6 +446,7 @@ class RoomStore:
                 raise RoomError("NOT_ARTIST")
             if room.phase != "choosing" or room.chosen is not None:
                 raise RoomError("WORD_ALREADY_CHOSEN")
+            now = self._require_open_phase(room)
             option_id = data.get("optionId", data.get("option"))
             option = next(
                 (
@@ -445,7 +458,7 @@ class RoomStore:
             )
             if option is None:
                 raise RoomError("INVALID_OPTION")
-            self._set_chosen(room, option)
+            self._set_chosen(room, option, now)
             artist = self._artist(room)
             return ChooseResult(
                 room.code,
@@ -469,7 +482,7 @@ class RoomStore:
             option = room.chosen or (room.options[0] if room.options else None)
             if option is None:
                 return None
-            self._set_chosen(room, option)
+            self._set_chosen(room, option, self._now())
             artist = self._artist(room)
             return ChooseResult(
                 room.code,
@@ -612,6 +625,9 @@ class RoomStore:
             ended = started = over = None
             options = artist_sid = None
             if room.status == "playing":
+                # Prune first: finishing this round may immediately pop the next artist.
+                if departed.id in room.artist_queue:
+                    room.artist_queue.remove(departed.id)
                 if room.artist_id == departed.id:
                     ended, started, over = self._advance_after_round(
                         room, "artist_left"
@@ -624,9 +640,6 @@ class RoomStore:
                     ended, started, over = self._advance_after_round(
                         room, "all_guessed"
                     )
-                elif departed.id in room.artist_queue:
-                    # A future artist must not leave an empty drawing slot.
-                    room.artist_queue.remove(departed.id)
                 if started is not None:
                     options, artist_sid = self._options(room)
 
@@ -648,6 +661,7 @@ class RoomStore:
             room, player, data = self._where(sid, data)
             if room.phase != "guessing" or room.chosen is None:
                 raise RoomError("NO_WORD")
+            now = self._require_open_phase(room)
 
             result = {"ok": True, "correct": False, "points": 0}
             if player.id == room.artist_id:
@@ -687,7 +701,7 @@ class RoomStore:
             portal_points = 3 if hints_used == 0 else (1 if hints_used >= 3 else 2)
             started_at = room.guess_started_at
             elapsed = (
-                max(0, int(self._now() - started_at))
+                max(0, int(now - started_at))
                 if started_at is not None
                 else 0
             )
@@ -734,6 +748,7 @@ class RoomStore:
             room, player, data = self._where(sid, data)
             if room.phase != "guessing" or room.chosen is None:
                 raise RoomError("NO_WORD")
+            self._require_open_phase(room)
             if player.id == room.artist_id:
                 raise RoomError("NOT_GUESSER")
             if player.id in room.guessed:

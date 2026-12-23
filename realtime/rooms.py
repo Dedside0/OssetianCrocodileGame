@@ -49,6 +49,9 @@ def register_room_events(
     login_locks = tuple(RLock() for _ in range(32))
 
     def emit(event, payload, target):
+        if event in ("round_started", "room_state") and payload.get("endsAt") is not None:
+            # Stamp immediately before dispatch, on the clock used to compute endsAt.
+            payload = {**payload, "serverNow": store.server_now_ms()}
         socketio.emit(event, payload, to=target, namespace=NAMESPACE)
 
     def reject(sid, error):
