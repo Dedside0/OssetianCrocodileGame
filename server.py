@@ -8,6 +8,7 @@ from flask_socketio import SocketIO
 
 from missions import MissionStore
 from portal import current_launch, install_portal
+from portal.access_log import PortalRequestHandler
 from portal.results import PortalResults
 from realtime import register_events
 from rooms import WordOption
@@ -81,6 +82,7 @@ def main():
         debug=False,
         use_reloader=False,
         allow_unsafe_werkzeug=True,
+        request_handler=PortalRequestHandler,
     )
 
 
